@@ -195,18 +195,13 @@ class LibraryRepository(private val dao: MediaItemDao) {
     }
 
     /**
-     * Writes a full intro RANGE (not just an end) to the whole season - what the automatic detector
-     * produces, since a detected intro doesn't have to start at 0: many shows run a cold open first.
-     * [markIntroEnd] stays as the manual path, where the user marks one point and 0 is assumed.
+     * Writes a full intro RANGE (not just an end) to ONE episode - what the automatic detector
+     * produces. Not the whole season: a show with a cold open starts its theme at a different
+     * second every episode, so a detected position is only true for the episode it was found in.
+     * [markIntroEnd] stays as the manual path, where the user marks one point for the season.
      */
-    suspend fun markIntroRange(item: MediaItemEntity, startMs: Long, endMs: Long) {
-        val seriesId = item.seriesStableId
-        val season = item.seasonNumber
-        if (seriesId != null && season != null) {
-            dao.setIntroMarkersForSeason(seriesId, season, startMs, endMs)
-        } else {
-            dao.setIntroMarkers(item.stableId, startMs, endMs)
-        }
+    suspend fun markIntroRangeForEpisode(item: MediaItemEntity, startMs: Long, endMs: Long) {
+        dao.setIntroMarkers(item.stableId, startMs, endMs)
     }
 
     /** Episodes of one season, once - see [MediaItemDao.getSeasonEpisodes]. */

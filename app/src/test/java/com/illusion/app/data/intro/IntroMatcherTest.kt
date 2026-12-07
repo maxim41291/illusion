@@ -70,16 +70,6 @@ class IntroMatcherTest {
         assertNull(findSharedIntro(fingerprint(first), fingerprint(second)))
     }
 
-    @Test
-    fun `the neighbouring episode is the one compared against`() {
-        val episodes = listOf(episode("s1e1", 1), episode("s1e2", 2), episode("s1e3", 3))
-
-        assertEquals("s1e3", pickReferenceEpisode(episodes[1], episodes)?.stableId)
-        // Last episode of the season has nothing after it - falls back to an earlier one.
-        assertEquals("s1e2", pickReferenceEpisode(episodes[2], episodes)?.stableId)
-        assertNull(pickReferenceEpisode(episodes[0], listOf(episodes[0])))
-    }
-
     /** Band-limited noise: random enough that two seeds never match, smooth enough to survive the
      * fingerprint's 8 kHz band layout the way real audio does. */
     private fun noise(seed: Int, durationMs: Int): FloatArray {

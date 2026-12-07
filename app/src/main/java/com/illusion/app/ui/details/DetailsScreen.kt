@@ -1164,16 +1164,16 @@ private fun DetailsContent(
                 )
             }
         } else if (episodes.isNotEmpty()) {
-            val seasons = remember(episodes) { episodes.filter { it.seasonNumber != null }.groupBy { it.seasonNumber } }
-            val seasonsWithIntro = seasons.count { (_, seasonEpisodes) -> seasonEpisodes.any { it.introEndMs != null } }
+            val episodesWithIntro = episodes.count { it.introEndMs != null }
             val episodesWithCredits = episodes.count { it.outroStartMs != null }
+            val episodesWithScenes = episodes.count { it.postCreditsScenesMs != null || it.postCreditsStartMs != null }
             AutoMarkersCard(stringResource(R.string.details_auto_markers_series_description)) {
                 AutoMarkerRow(
                     label = stringResource(R.string.details_auto_markers_intro),
-                    status = if (seasonsWithIntro == 0) {
+                    status = if (episodesWithIntro == 0) {
                         stringResource(R.string.details_auto_markers_not_marked)
                     } else {
-                        stringResource(R.string.details_auto_markers_intro_status, seasonsWithIntro, seasons.size)
+                        stringResource(R.string.details_auto_markers_intro_status, episodesWithIntro, episodes.size)
                     },
                     progress = introScanProgress,
                     onFind = { onFindSeriesMarkers(false) },
@@ -1181,10 +1181,14 @@ private fun DetailsContent(
                 )
                 AutoMarkerRow(
                     label = stringResource(R.string.details_auto_markers_credits),
-                    status = if (episodesWithCredits == 0) {
-                        stringResource(R.string.details_auto_markers_not_marked)
-                    } else {
-                        stringResource(R.string.details_auto_markers_credits_status, episodesWithCredits, episodes.size)
+                    status = when {
+                        episodesWithCredits == 0 -> stringResource(R.string.details_auto_markers_not_marked)
+                        episodesWithScenes == 0 ->
+                            stringResource(R.string.details_auto_markers_credits_status, episodesWithCredits, episodes.size)
+                        else -> stringResource(
+                            R.string.details_auto_markers_credits_scenes_status,
+                            episodesWithCredits, episodes.size, episodesWithScenes
+                        )
                     },
                     progress = creditsScanProgress,
                     onFind = { onFindSeriesMarkers(true) },

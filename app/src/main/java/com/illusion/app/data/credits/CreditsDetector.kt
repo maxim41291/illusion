@@ -54,12 +54,26 @@ class CreditsDetector(
     /**
      * Where ONE EPISODE's credits start, by picture - the fallback for episodes the audio search
      * can't place because the closing music differs from episode to episode (see
-     * IntroDetectWorker.detectCredits). Null when the episode has no black roll running to its
-     * end, or when the scan was cancelled or playback took the decoder: for a fallback, "no
+     * IntroDetectWorker.detectCredits). Null when the episode has neither a black roll running to
+     * its end nor a black roll with text followed by one scene, or when the scan was cancelled or playback took the decoder: for a fallback, "no
      * marker" is the right answer to all three.
      */
     suspend fun detectEpisodeCreditsStart(item: MediaItemEntity, isCancelled: () -> Boolean = { false }): Long? =
         withRetriever(item) { retriever -> scanEpisode(retriever, isCancelled) }
+
+    /**
+     * The scenes that follow ONE EPISODE's credits, given where those start (the audio search
+     * knows that; it can't know what comes after the music). Frames from there to the end of the
+     * file, credits being black or wordy and a scene neither - see [findEpisodeScenes]. An empty
+     * list when the roll runs to the end; null when the scan was cancelled, failed, or playback
+     * has the decoder.
+     */
+    suspend fun detectEpisodeScenes(
+        item: MediaItemEntity,
+        creditsStartMs: Long,
+        isCancelled: () -> Boolean = { false }
+    ): List<PostCreditsScene>? =
+        withRetriever(item) { retriever -> scanEpisodeScenes(retriever, creditsStartMs, isCancelled) }
 
     private suspend fun <T> withRetriever(item: MediaItemEntity, block: (MediaMetadataRetriever) -> T): T? =
         withContext(Dispatchers.IO) {
@@ -89,7 +103,7 @@ class CreditsDetector(
     private class Look(val black: Boolean, val words: Int)
 
     /**
-     * One frame every [STEP_MS] over the last [windowMs] of the file; null if interrupted. With a
+     * One frame every [stepMs] over the last [windowMs] of the file; null if interrupted. With a
      * [recognizer] the frames are taken large enough for the roll's small print to be read.
      */
     private fun sampleTail(
@@ -98,7 +112,8 @@ class CreditsDetector(
         windowMs: Long,
         recognizer: TextRecognizer?,
         onProgress: (Float) -> Unit,
-        isCancelled: () -> Boolean
+        isCancelled: () -> Boolean,
+        stepMs: Long = STEP_MS
     ): List<Pair<Long, Look>>? {
         val looks = ArrayList<Pair<Long, Look>>()
         var timeMs = durationMs - windowMs
@@ -107,7 +122,7 @@ class CreditsDetector(
             // Sync frames only on the coarse pass: decoding from the previous keyframe for every
             // sample would multiply the work, and a frame a second or two off is fine at this step.
             look(retriever, timeMs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, recognizer)?.let { looks += timeMs to it }
-            timeMs += STEP_MS
+            timeMs += stepMs
             onProgress(1f - (durationMs - timeMs).coerceAtLeast(0).toFloat() / windowMs)
         }
         // One character per sample - the whole story of a scan at a glance when a title comes out
@@ -124,9 +139,62 @@ class CreditsDetector(
         val windowMs = minOf(EPISODE_WINDOW_MS, durationMs * 3 / 10)
         val samples = sampleTail(retriever, durationMs, windowMs, null, {}, isCancelled)
             ?.map { (timeMs, look) -> FrameSample(timeMs, look.black) } ?: return null
-        val coarse = findEpisodeCreditsStart(samples, durationMs) ?: return null
+        val coarse = findEpisodeCreditsStart(samples, durationMs)
+            // No roll running to the end - maybe one with a scene after it (Rick and Morty, in the
+            // episodes whose closing music matches no neighbour's). Blackness alone can't tell
+            // that from a dark scene, so the frames have to carry text as well.
+            ?: findEpisodeRollBeforeScene(samples, durationMs)
+                ?.takeIf { (fromMs, toMs) -> rollHasText(retriever, fromMs, toMs, isCancelled) }?.first
+            ?: return null
         val previousMs = samples.lastOrNull { it.timeMs < coarse }?.timeMs ?: coarse
         return refine(retriever, previousMs, coarse, upperIsCredit = true, null, isCancelled)?.second
+    }
+
+    /** True when most of a few frames spread over [fromMs]..[toMs] have words on them. */
+    private fun rollHasText(retriever: MediaMetadataRetriever, fromMs: Long, toMs: Long, isCancelled: () -> Boolean): Boolean {
+        val recognizer = runCatching { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+            .onFailure { Log.w(TAG, "no text recogniser", it) }.getOrNull() ?: return false
+        try {
+            val wordy = (1..ROLL_TEXT_PROBES).count { probe ->
+                if (isCancelled() || PlaybackActivity.isActive) return false
+                val timeMs = fromMs + (toMs - fromMs) * probe / (ROLL_TEXT_PROBES + 1)
+                (look(retriever, timeMs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, recognizer)?.words ?: 0) >= MIN_CREDIT_WORDS
+            }
+            Log.i(TAG, "roll before a scene at $fromMs..$toMs ms: text on $wordy of $ROLL_TEXT_PROBES frames")
+            return wordy * 2 > ROLL_TEXT_PROBES
+        } finally {
+            runCatching { recognizer.close() }
+        }
+    }
+
+    private fun scanEpisodeScenes(
+        retriever: MediaMetadataRetriever,
+        creditsStartMs: Long,
+        isCancelled: () -> Boolean
+    ): List<PostCreditsScene>? {
+        val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: return null
+        // Not even room for the shortest roll plus the shortest scene: nothing to look for.
+        if (durationMs - creditsStartMs < MIN_EPISODE_ROLL_MS + MIN_SCENE_MS) return emptyList()
+        val recognizer = runCatching { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+            .onFailure { Log.w(TAG, "no text recogniser", it) }.getOrNull()
+        try {
+            // Either sign makes a credits frame here: an episode's roll is a few names on black,
+            // and the closing logos are words on a picture. A scene is neither.
+            val creditLike = { look: Look -> look.black || look.words >= MIN_CREDIT_WORDS }
+            val looks = sampleTail(retriever, durationMs, durationMs - creditsStartMs, recognizer, {}, isCancelled, EPISODE_STEP_MS)
+                ?: return null
+            val samples = looks.map { (timeMs, look) -> FrameSample(timeMs, creditLike(look)) }
+            return findEpisodeScenes(samples, durationMs).map { scene ->
+                val previousMs = samples.lastOrNull { it.timeMs < scene.startMs }?.timeMs ?: scene.startMs
+                val pictureStartMs = refine(retriever, previousMs, scene.startMs, upperIsCredit = false, recognizer, isCancelled, creditLike)
+                    ?.second ?: return null
+                // A much shorter lead-in than a film's: an episode's scene opens on a hard cut,
+                // picture and sound together.
+                PostCreditsScene((pictureStartMs - EPISODE_SCENE_LEAD_IN_MS).coerceAtLeast(creditsStartMs), scene.endMs)
+            }
+        } finally {
+            runCatching { recognizer?.close() }
+        }
     }
 
     private fun scan(retriever: MediaMetadataRetriever, onProgress: (Float) -> Unit, isCancelled: () -> Boolean): CreditsScanOutcome {
@@ -195,7 +263,8 @@ class CreditsDetector(
         highMs: Long,
         upperIsCredit: Boolean,
         recognizer: TextRecognizer?,
-        isCancelled: () -> Boolean
+        isCancelled: () -> Boolean,
+        creditLike: (Look) -> Boolean = { if (recognizer != null) it.words >= MIN_CREDIT_WORDS else it.black }
     ): Pair<Long, Long>? {
         var low = lowMs
         var high = highMs
@@ -204,8 +273,7 @@ class CreditsDetector(
             if (high - low < 1000) return low to high
             val middle = (low + high) / 2
             val look = look(retriever, middle, MediaMetadataRetriever.OPTION_CLOSEST, recognizer) ?: return low to high
-            val creditLike = if (recognizer != null) look.words >= MIN_CREDIT_WORDS else look.black
-            if (creditLike == upperIsCredit) high = middle else low = middle
+            if (creditLike(look) == upperIsCredit) high = middle else low = middle
         }
         return low to high
     }
@@ -249,6 +317,15 @@ class CreditsDetector(
 
         /** One frame every five seconds: fine enough that a 15-second scene is three samples. */
         const val STEP_MS = 5_000L
+
+        /** Finer for an episode's tail: a minute or two in all, and its scenes are short. */
+        const val EPISODE_STEP_MS = 3_000L
+
+        /** How far before an episode scene's first picture frame its marker is placed. */
+        const val EPISODE_SCENE_LEAD_IN_MS = 2_000L
+
+        /** Frames read for text to confirm a black stretch is a roll and not a dark scene. */
+        const val ROLL_TEXT_PROBES = 5
 
         /** Film credits run up to ~12 minutes; with scenes in between, 25 covers them with room. */
         const val MAX_WINDOW_MS = 25 * 60 * 1000L

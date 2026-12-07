@@ -114,6 +114,41 @@ class CreditsFrameAnalysisTest {
     }
 
     @Test
+    fun episodeRollWithASceneAfterItIsFoundByItsLength() {
+        fun roll(pattern: String) = findEpisodeRollBeforeScene(samples(pattern), pattern.length * STEP)
+        // as logged on a real episode: 30 s of roll, 35 s of scene and logos
+        assertEquals(47 * STEP to 53 * STEP, roll(".".repeat(47) + "C".repeat(6) + ".".repeat(7)))
+        // an earlier dark shot doesn't take the roll's place
+        assertEquals(40 * STEP to 45 * STEP, roll(".".repeat(26) + "C" + ".".repeat(13) + "C".repeat(5) + ".".repeat(15)))
+        // too short to be a roll
+        assertNull(roll(".".repeat(50) + "CC" + ".".repeat(8)))
+        // runs to the end - findEpisodeCreditsStart's case, not this one
+        assertNull(roll(".".repeat(50) + "C".repeat(10)))
+    }
+
+    @Test
+    fun episodeScenesAreThePictureAfterTheRoll() {
+        // 3-second samples, starting where the credits do
+        val step = 3_000L
+        fun scenes(pattern: String) = findEpisodeScenes(
+            pattern.mapIndexed { index, char -> FrameSample(index * step, char == 'C') },
+            pattern.length * step
+        )
+        // 30 s of roll, a 36 s scene to the end of the file
+        assertEquals(listOf(PostCreditsScene(30_000, 66_000)), scenes("C".repeat(10) + ".".repeat(12)))
+        // the sound marker lands a little before the picture changes; closing logos after the scene
+        assertEquals(listOf(PostCreditsScene(36_000, 66_000)), scenes(".." + "C".repeat(10) + ".".repeat(10) + "CC"))
+        // a dark shot inside the scene doesn't split it
+        assertEquals(listOf(PostCreditsScene(30_000, 75_000)), scenes("C".repeat(10) + ".".repeat(6) + "C" + ".".repeat(8)))
+        // the roll runs to the end, with a logo: no scene
+        assertTrue(scenes("C".repeat(15) + "...").isEmpty())
+        // credits over the episode's own picture: no roll to anchor to
+        assertTrue(scenes(".".repeat(25)).isEmpty())
+        // minutes of picture after a short dark stretch: the credits start was wrong
+        assertTrue(scenes("C".repeat(5) + ".".repeat(70)).isEmpty())
+    }
+
+    @Test
     fun filmWithNoBlackRollGivesNothing() {
         assertNull(layout(".".repeat(60)))
         // a dark stretch too short to be a roll

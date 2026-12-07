@@ -803,7 +803,9 @@ fun PlayerScreen(
                         durationMs = uiState.durationMs,
                         bufferedPositionMs = uiState.bufferedPositionMs,
                         thumbnailFrames = uiState.thumbnailFrames,
-                        hasNextEpisode = uiState.hasNextEpisode,
+                        // While the credits banner is up it IS the "next episode" button - two
+                        // of them with the same label on one screen read as a glitch.
+                        hasNextEpisode = uiState.hasNextEpisode && !uiState.showSkipCredits,
                         isLocked = isLocked,
                         onSeekTo = { position -> bumpInteraction(); viewModel.seekTo(position) },
                         onSeekDragging = { bumpInteraction() },

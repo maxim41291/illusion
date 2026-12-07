@@ -9,8 +9,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Finds a season's title sequence by comparing what two of its episodes sound like - the automatic
- * counterpart to the player's manual "отметить конец заставки".
+ * Fingerprints episodes' opening and closing minutes so the worker can find title sequences and
+ * credits by comparing what neighbouring episodes sound like - the automatic counterpart to the
+ * player's manual "отметить конец заставки".
  *
  * Only the opening [ANALYSIS_WINDOW_MS] of each episode is looked at: that's where intros live, and
  * it bounds the SMB traffic (MediaExtractor pulls the container's video bytes past the audio it
@@ -24,48 +25,30 @@ class IntroDetector(
 ) {
 
     /**
-     * Fingerprints [item] and [reference] and returns the intro's position **in [item]'s own
-     * timeline**, or null when the two share nothing intro-shaped (a show with no fixed opening,
-     * an episode whose audio couldn't be decoded, a cancelled job).
+     * Fingerprint of the first [ANALYSIS_WINDOW_MS] of [item] - the intro search's raw material.
+     * The caller fingerprints every episode of a season and matches neighbours pairwise, each
+     * episode getting the intro's position in ITS OWN timeline: a show with a cold open (Rick and
+     * Morty is the one that exposed this) starts its theme at a different second every episode, so
+     * one range found in the first episode and copied to the season was wrong for all the others.
+     * Null when the audio can't be read or decoded.
      */
-    suspend fun detect(
-        item: MediaItemEntity,
-        reference: MediaItemEntity,
-        isCancelled: () -> Boolean = { false },
-        onProgress: (Float) -> Unit = {}
-    ): IntroMatch? = withContext(Dispatchers.IO) {
-        val first = fingerprintOf(item, isCancelled) ?: run {
-            Log.w(TAG, "no fingerprint for ${item.filePath}")
-            return@withContext null
+    suspend fun headFingerprintOf(item: MediaItemEntity, isCancelled: () -> Boolean = { false }): Fingerprint? =
+        withContext(Dispatchers.IO) {
+            if (item.sizeBytes <= 0) return@withContext null
+            val info = sourceRepository.connectionInfoById(item.sourceId) ?: return@withContext null
+            // A server that doesn't answer or a file that's gone since the scan is "no fingerprint",
+            // not an exception out of the worker: thrown from the unattended run, it failed the work,
+            // which cancelled the film search appended behind it and left the season at the head of
+            // the queue to do the same next time.
+            runCatching {
+                smbClient.connect(info).use { connection ->
+                    val randomAccessFile = connection.openRandomAccessFile(item.filePath)
+                    val samples = decodeMonoPcm(SmbMediaDataSource(randomAccessFile, item.sizeBytes), ANALYSIS_WINDOW_MS, isCancelled)
+                        ?: return@use null
+                    fingerprint(samples).takeIf { it.size > 0 }
+                }
+            }.onFailure { Log.w(TAG, "fingerprint failed for ${item.filePath}", it) }.getOrNull()
         }
-        onProgress(0.5f)
-        if (isCancelled()) return@withContext null
-        val second = fingerprintOf(reference, isCancelled) ?: run {
-            Log.w(TAG, "no fingerprint for reference ${reference.filePath}")
-            return@withContext null
-        }
-        Log.i(TAG, "fingerprints: ${first.size} and ${second.size} frames")
-        onProgress(0.9f)
-        if (isCancelled()) return@withContext null
-        findSharedIntro(first, second, diagnostics = { Log.i(TAG, it) })
-    }
-
-    private suspend fun fingerprintOf(item: MediaItemEntity, isCancelled: () -> Boolean): Fingerprint? {
-        if (item.sizeBytes <= 0) return null
-        val info = sourceRepository.connectionInfoById(item.sourceId) ?: return null
-        // A server that doesn't answer or a file that's gone since the scan is "no fingerprint",
-        // not an exception out of the worker: thrown from the unattended run, it failed the work,
-        // which cancelled the film search appended behind it and left the season at the head of
-        // the queue to do the same next time.
-        return runCatching {
-            smbClient.connect(info).use { connection ->
-                val randomAccessFile = connection.openRandomAccessFile(item.filePath)
-                val samples = decodeMonoPcm(SmbMediaDataSource(randomAccessFile, item.sizeBytes), ANALYSIS_WINDOW_MS, isCancelled)
-                    ?: return@use null
-                fingerprint(samples).takeIf { it.size > 0 }
-            }
-        }.onFailure { Log.w(TAG, "fingerprint failed for ${item.filePath}", it) }.getOrNull()
-    }
 
     /**
      * Fingerprint of the last [ANALYSIS_WINDOW_MS] of [item] - the credits search's raw material.
@@ -97,18 +80,3 @@ class IntroDetector(
 
 /** An episode's closing minutes as a fingerprint, plus where in the file that stretch starts. */
 class TailFingerprint(val fingerprint: Fingerprint, val startMs: Long)
-
-/**
- * The episode to compare [item] against: the next one in the same season, or the previous one when
- * [item] is last. Picking a neighbour rather than, say, episode 1 keeps a season that switches
- * intro halfway (rare, but real) matching against something contemporaneous.
- */
-fun pickReferenceEpisode(item: MediaItemEntity, seasonEpisodes: List<MediaItemEntity>): MediaItemEntity? {
-    val sorted = seasonEpisodes
-        .filter { it.stableId != item.stableId && it.sizeBytes > 0 }
-        .sortedBy { it.episodeNumber ?: Int.MAX_VALUE }
-    if (sorted.isEmpty()) return null
-    val episodeNumber = item.episodeNumber ?: return sorted.first()
-    return sorted.firstOrNull { (it.episodeNumber ?: Int.MAX_VALUE) > episodeNumber }
-        ?: sorted.last()
-}

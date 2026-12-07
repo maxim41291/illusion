@@ -132,6 +132,57 @@ fun findEpisodeCreditsStart(samples: List<FrameSample>, durationMs: Long): Long?
     return samples[from].timeMs
 }
 
+/**
+ * An EPISODE's roll that does NOT run to the end of the file, as (start, end) - what
+ * [findEpisodeCreditsStart] deliberately refuses: the last black stretch of a roll's length, with
+ * no more than a scene's worth of picture after it. A dark scene near the end looks the same by
+ * blackness alone, so the caller has to confirm there is text on those frames before trusting it.
+ */
+fun findEpisodeRollBeforeScene(samples: List<FrameSample>, durationMs: Long): Pair<Long, Long>? {
+    if (samples.size < 2) return null
+    val credit = BooleanArray(samples.size) { samples[it].creditLike }
+    fun runMs(from: Int, to: Int) = (if (to < samples.size) samples[to].timeMs else durationMs) - samples[from].timeMs
+
+    val (from, to) = runsOf(credit, value = true).lastOrNull { (from, to) -> runMs(from, to) >= MIN_CREDIT_RUN_MS }
+        ?: return null
+    if (from == 0 || to >= samples.size) return null
+    val endMs = samples[to].timeMs
+    if (durationMs - endMs > MAX_SCENE_MS) return null
+    return samples[from].timeMs to endMs
+}
+
+/**
+ * The scenes after an EPISODE's credits. [samples] start where the credits do (found by sound) and
+ * run to the end of the file; credit-like here means black OR wordy.
+ *
+ * The roll has to be there first - a credit-like stretch of [MIN_EPISODE_ROLL_MS] starting within
+ * a scene's length of the first sample - or nothing is reported: credits that run over the
+ * episode's own picture give this search nothing to tell a scene from. After the roll, a brief
+ * credit-like blip inside a picture stretch is part of the scene (a dark shot, a sign), a picture
+ * stretch shorter than [MIN_SCENE_MS] is a closing logo, and one longer than [MAX_SCENE_MS] means
+ * the credits start was wrong - then nothing is reported either.
+ */
+fun findEpisodeScenes(samples: List<FrameSample>, durationMs: Long): List<PostCreditsScene> {
+    if (samples.size < 2) return emptyList()
+    val credit = BooleanArray(samples.size) { samples[it].creditLike }
+    fun runMs(from: Int, to: Int) = (if (to < samples.size) samples[to].timeMs else durationMs) - samples[from].timeMs
+
+    val roll = runsOf(credit, value = true).firstOrNull { (from, to) -> runMs(from, to) >= MIN_EPISODE_ROLL_MS }
+        ?: return emptyList()
+    if (samples[roll.first].timeMs - samples[0].timeMs >= MIN_SCENE_MS) return emptyList()
+    for ((from, to) in runsOf(credit, value = true)) {
+        if (from >= roll.second && to < samples.size && runMs(from, to) < MIN_EPISODE_ROLL_MS) credit.fill(false, from, to)
+    }
+    val after = runsOf(credit, value = false).filter { (from, _) -> from >= roll.second }
+    if (after.any { (from, to) -> runMs(from, to) > MAX_SCENE_MS }) return emptyList()
+    return after.filter { (from, to) -> runMs(from, to) >= MIN_SCENE_MS }.map { (from, to) ->
+        PostCreditsScene(
+            startMs = samples[from].timeMs,
+            endMs = if (to < samples.size) samples[to].timeMs else durationMs
+        )
+    }
+}
+
 /** Maximal runs of [value] in [flags], as (from, toExclusive) index pairs. */
 private fun runsOf(flags: BooleanArray, value: Boolean): List<Pair<Int, Int>> {
     val runs = ArrayList<Pair<Int, Int>>()
@@ -173,3 +224,6 @@ const val MIN_LEADING_ROLL_MS = 30_000L
 
 /** ...and only if no more than this separates it from the roll - longer than any mid-credits scene. */
 const val MAX_SCENE_MS = 180_000L
+
+/** An episode's roll before a scene: shorter than a film's, but more than a fade to black. */
+const val MIN_EPISODE_ROLL_MS = 10_000L

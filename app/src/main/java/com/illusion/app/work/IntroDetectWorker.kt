@@ -5,19 +5,20 @@ import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.illusion.app.R
 import com.illusion.app.data.credits.CreditsDetector
 import com.illusion.app.data.intro.AutoIntroQueue
+import com.illusion.app.data.intro.Fingerprint
 import com.illusion.app.data.intro.IntroDetector
 import com.illusion.app.data.intro.TailFingerprint
 import com.illusion.app.data.intro.findSharedIntro
-import com.illusion.app.data.intro.pickReferenceEpisode
 import com.illusion.app.data.local.entity.MediaItemEntity
 import com.illusion.app.data.repository.LibraryRepository
 import com.illusion.app.data.repository.SmbSourceRepository
 import com.illusion.app.data.smb.SmbClient
 
 /**
- * Finds a series' title sequences or its credits by audio and writes the markers - the automatic
+ * Finds a series' title sequences or its credits (and the scenes after them) and writes the markers - the automatic
  * counterpart to the player's manual marking (see [IntroDetector] for how). Started from the
  * series' Details screen and always covers the whole series, season by season - or, after a
  * library scan, run unattended over the seasons that got new episodes ([drainQueue]).
@@ -46,6 +47,19 @@ class IntroDetectWorker(
         if (bySeason.isEmpty()) return Result.failure()
 
         setProgress(workDataOf(KEY_PROGRESS to 0f))
+        // Every episode is read now, not two per season - a long series runs past the ten minutes
+        // a plain background job gets. Best effort: refused (app in the background), it just runs
+        // as before.
+        runCatching {
+            setForeground(
+                ScanNotifications.progressForegroundInfo(
+                    applicationContext,
+                    applicationContext.getString(R.string.marker_search_notification_text),
+                    applicationContext.getString(R.string.marker_search_notification_title),
+                    ScanNotifications.MARKER_SEARCH_NOTIFICATION_ID
+                )
+            )
+        }
         val detector = IntroDetector(sourceRepository, smbClient)
         val found = if (inputData.getBoolean(KEY_CREDITS, false)) {
             detectCredits(detector, bySeason)
@@ -76,24 +90,11 @@ class IntroDetectWorker(
             val episodes = libraryRepository.getSeasonEpisodes(season.seriesStableId, season.seasonNumber)
                 .filter { it.sizeBytes > 0 }
                 .sortedBy { it.episodeNumber ?: Int.MAX_VALUE }
-            val marked = episodes.firstOrNull { it.introEndMs != null }
-            if (marked != null) {
-                // The season's intro is known already, but markers are written to the episodes
-                // that existed at the time - the one that just arrived has none. Same range, whole
-                // season again.
-                if (episodes.any { it.introEndMs == null }) {
-                    libraryRepository.markIntroRange(marked, marked.introStartMs ?: 0L, marked.introEndMs ?: 0L)
-                    Log.i(TAG, "auto intro S${season.seasonNumber} of ${season.seriesStableId}: copied to new episodes")
-                }
-            } else if (episodes.size >= 2) {
-                val target = episodes.first()
-                val match = pickReferenceEpisode(target, episodes)?.let { reference ->
-                    detector.detect(item = target, reference = reference, isCancelled = { isStopped })
-                }
-                if (isStopped) return Result.retry()
-                if (match != null) libraryRepository.markIntroRange(target, match.startMs, match.endMs)
-                Log.i(TAG, "auto intro S${season.seasonNumber} of ${season.seriesStableId}: ${match ?: "not found"}")
-            }
+            // Only the episodes that have no intro yet (a season of one finds nothing - its second
+            // episode arriving later queues the season again).
+            val intros = detectSeasonIntros(detector, season.seasonNumber, episodes, onlyUnmarked = true)
+                ?: return Result.retry()
+            Log.i(TAG, "auto intro S${season.seasonNumber} of ${season.seriesStableId}: $intros new markers")
             val credits = detectSeasonCredits(detector, pictureDetector, season.seasonNumber, episodes, onlyUnmarked = true)
                 ?: return Result.retry()
             Log.i(TAG, "auto credits S${season.seasonNumber} of ${season.seriesStableId}: $credits new markers")
@@ -102,40 +103,60 @@ class IntroDetectWorker(
     }
 
     /**
-     * One detection per season, each season compared within itself (intros change between
-     * seasons, so there's nothing to share across them): its first episode against the next one,
-     * the range written to the whole season. A season that already has markers is left alone -
-     * those are an earlier run's result or the user's own manual mark, and a re-run shouldn't
-     * overwrite either; clearing the marker in the player is how a season gets searched again.
-     * Returns how many seasons now have an intro, or null if the work was stopped.
+     * The intro search: fingerprints the opening minutes of EVERY episode, then matches each one
+     * against a neighbour in its own season (intros change between seasons, so there's nothing to
+     * share across them) and writes that episode's own range. It used to be one detection per
+     * season, copied to every episode - wrong for any show with a cold open, where the theme
+     * starts at a different second each time (Rick and Morty: every episode but the first got a
+     * "skip intro" button in the middle of a scene). A run from the Details screen searches every
+     * episode again and overwrites what it finds; an episode that matches neither neighbour keeps
+     * whatever marker it had. Returns how many episodes got a marker, or null if stopped.
      */
     private suspend fun detectIntros(detector: IntroDetector, bySeason: Map<Int, List<MediaItemEntity>>): Int? {
+        val total = bySeason.values.sumOf { it.size }
+        var done = 0
         var found = 0
-        var index = 0
-        for ((_, episodes) in bySeason) {
-            if (isStopped) return null
-            val seasonIndex = index++
-            if (episodes.any { it.introEndMs != null }) {
-                found++
-            } else {
-                val target = episodes.first()
-                val reference = pickReferenceEpisode(target, episodes)
-                val match = reference?.let {
-                    detector.detect(
-                        item = target,
-                        reference = it,
-                        isCancelled = { isStopped },
-                        onProgress = { progress -> setProgressBlocking((seasonIndex + progress) / bySeason.size) }
-                    )
-                }
-                if (match != null) {
-                    libraryRepository.markIntroRange(target, match.startMs, match.endMs)
-                    found++
-                }
-            }
-            setProgressBlocking((seasonIndex + 1f) / bySeason.size)
+        for ((season, episodes) in bySeason) {
+            found += detectSeasonIntros(detector, season, episodes, onlyUnmarked = false) {
+                setProgressBlocking(++done / total.toFloat())
+            } ?: return null
         }
-        return if (isStopped) null else found
+        return found
+    }
+
+    /**
+     * One season of [detectIntros]. With [onlyUnmarked] (the run after a library scan) only the
+     * episodes without an intro marker are searched, and only they and their neighbours are
+     * fingerprinted. Null if the work was stopped.
+     */
+    private suspend fun detectSeasonIntros(
+        detector: IntroDetector,
+        season: Int,
+        episodes: List<MediaItemEntity>,
+        onlyUnmarked: Boolean,
+        onEpisodeDone: () -> Unit = {}
+    ): Int? {
+        val wanted = episodes.indices.filter { !onlyUnmarked || episodes[it].introEndMs == null }
+        val needed = wanted.flatMap { listOf(it - 1, it, it + 1) }.toSet()
+        val heads = arrayOfNulls<Fingerprint>(episodes.size)
+        for (index in episodes.indices) {
+            if (isStopped) return null
+            if (index in needed) heads[index] = detector.headFingerprintOf(episodes[index]) { isStopped }
+            onEpisodeDone()
+        }
+        if (isStopped) return null
+        var found = 0
+        for (index in wanted) {
+            val own = heads[index] ?: continue
+            val episode = episodes[index]
+            // Next episode first, previous one as the fallback - same reasoning as the credits.
+            val match = listOfNotNull(heads.getOrNull(index + 1), heads.getOrNull(index - 1)).firstNotNullOfOrNull { other ->
+                findSharedIntro(own, other, diagnostics = { Log.i(TAG, "intro S${season}E${episode.episodeNumber}: $it") })
+            } ?: continue
+            libraryRepository.markIntroRangeForEpisode(episode, match.startMs, match.endMs)
+            found++
+        }
+        return found
     }
 
     /**
@@ -189,10 +210,13 @@ class IntroDetectWorker(
             if (isStopped) return null
             val episode = episodes[index]
             val own = tails[index]
-            // Next episode first, previous one as the fallback - the last episode has no next,
-            // and a neighbour whose tail failed to decode shouldn't cost this one its marker.
+            // Nearest episodes first, then the rest of the season: a show uses a different
+            // closing track now and then (a third of Rick and Morty matched neither neighbour),
+            // and such an episode's neighbours still share theirs with someone further away.
             val byAudio = own?.let {
-                listOfNotNull(tails.getOrNull(index + 1), tails.getOrNull(index - 1)).firstNotNullOfOrNull { other ->
+                tails.indices.filter { it != index && tails[it] != null }.sortedBy { kotlin.math.abs(it - index) }
+                    .firstNotNullOfOrNull { otherIndex ->
+                    val other = tails[otherIndex]!!
                     findSharedIntro(
                         own.fingerprint,
                         other.fingerprint,
@@ -210,6 +234,14 @@ class IntroDetectWorker(
                 ?: continue
             libraryRepository.markCreditsStartForEpisode(episode, startMs)
             found++
+            // The credits don't have to run to the end of the file: what follows the roll may be
+            // a scene (Rick and Morty has one in nearly every episode), and without a marker for
+            // it "next episode" skips straight past it.
+            val scenes = pictureDetector.detectEpisodeScenes(episode, startMs) { isStopped }
+            if (!scenes.isNullOrEmpty()) {
+                libraryRepository.setPostCreditsScenes(episode, scenes)
+                Log.i(TAG, "credits S${season}E${episode.episodeNumber}: scenes $scenes")
+            }
         }
         return found
     }

@@ -28,6 +28,9 @@ object ScanNotifications {
     private const val PROGRESS_NOTIFICATION_ID = 1001
     private const val RESULT_NOTIFICATION_ID = 1002
 
+    /** The series marker search (IntroDetectWorker) - its own id, so it and a scan don't share one notification. */
+    const val MARKER_SEARCH_NOTIFICATION_ID = 1003
+
     private fun ensureChannel(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
         if (manager.getNotificationChannel(CHANNEL_ID) != null) return
@@ -44,20 +47,25 @@ object ScanNotifications {
         return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
-    fun progressForegroundInfo(context: Context, contentText: String): ForegroundInfo {
+    fun progressForegroundInfo(
+        context: Context,
+        contentText: String,
+        title: String = context.getString(R.string.scan_progress_title),
+        notificationId: Int = PROGRESS_NOTIFICATION_ID
+    ): ForegroundInfo {
         ensureChannel(context)
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_scan)
-            .setContentTitle(context.getString(R.string.scan_progress_title))
+            .setContentTitle(title)
             .setContentText(contentText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(contentIntent(context))
             .build()
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ForegroundInfo(PROGRESS_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            ForegroundInfo(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
-            ForegroundInfo(PROGRESS_NOTIFICATION_ID, notification)
+            ForegroundInfo(notificationId, notification)
         }
     }
 
