@@ -318,14 +318,14 @@ internal fun ColumnScope.SettingsAboutCategory(
             }
             SettingsSectionLabel(stringResource(R.string.settings_about_project))
             SettingsGroup {
-                AboutLinkRow(stringResource(R.string.settings_about_developer), "maximredko91",
-                    url = "https://github.com/maximredko91")
+                AboutLinkRow(stringResource(R.string.settings_about_developer), "maxim41291",
+                    url = "https://github.com/maxim41291")
                 SettingsDivider()
                 AboutLinkRow(stringResource(R.string.settings_about_source_code), "GitHub · Illusion",
-                    url = "https://github.com/maximredko91/illusion")
+                    url = "https://github.com/maxim41291/illusion")
                 SettingsDivider()
                 AboutLinkRow(stringResource(R.string.settings_about_license), stringResource(R.string.settings_about_license_value),
-                    url = "https://github.com/maximredko91/illusion/blob/main/LICENSE")
+                    url = "https://github.com/maxim41291/illusion/blob/main/LICENSE")
                 SettingsDivider()
                 AboutLinkRow(stringResource(R.string.settings_about_libraries),
                     stringResource(R.string.settings_about_libraries_hint),

@@ -13,7 +13,7 @@
   <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue.svg"></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-Android-3DDC84.svg">
   <img alt="minSdk" src="https://img.shields.io/badge/minSdk-26-informational.svg">
-  <a href="https://github.com/maximredko91/illusion/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/maximredko91/illusion?display_name=tag"></a>
+  <a href="https://github.com/maxim41291/illusion/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/maxim41291/illusion?display_name=tag"></a>
 </p>
 
 ---
@@ -34,7 +34,7 @@ Kodi/tinyMediaManager-совместимым `.nfo` и папкам — и иг�
 
 ## Быстрый старт
 
-1. Поставьте `.apk` из [Releases](https://github.com/maximredko91/illusion/releases)
+1. Поставьте `.apk` из [Releases](https://github.com/maxim41291/illusion/releases)
    (файл с вашей архитектурой — `arm64-v8a` почти всегда).
 2. При первом запуске добавьте SMB-источник: адрес сервера, шара, логин и
    пароль, корневая папка. Кнопка «Проверить подключение» скажет, что не так,
@@ -177,7 +177,7 @@ Shows/
 
 ## Обновления
 
-Приложение само следит за [GitHub Releases](https://github.com/maximredko91/illusion/releases):
+Приложение само следит за [GitHub Releases](https://github.com/maxim41291/illusion/releases):
 показывает список изменений, скачивает `.apk` в фоне и запускает системную
 установку. Неудачная проверка честно отличается от «у вас последняя версия».
 
@@ -220,7 +220,7 @@ Shows/
 ## Сборка
 
 ```bash
-git clone https://github.com/maximredko91/illusion.git
+git clone https://github.com/maxim41291/illusion.git
 cd illusion
 ./gradlew assembleDebug
 ```

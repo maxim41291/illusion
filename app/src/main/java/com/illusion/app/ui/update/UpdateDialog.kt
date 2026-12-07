@@ -102,7 +102,7 @@ fun UpdatePrompt(viewModel: UpdateViewModel) {
                     context.startActivity(
                         android.content.Intent(
                             android.content.Intent.ACTION_VIEW,
-                            ("https://github.com/maximredko91/illusion/releases/latest").toUri()
+                            ("https://github.com/maxim41291/illusion/releases/latest").toUri()
                         )
                     )
                 }

@@ -85,7 +85,7 @@ object CrashReporter {
         val header = "Illusion ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n" +
             "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}\n\n"
         val title = if (kind == "bug") "Ошибка: " else "Предложение: "
-        val uri = "https://github.com/maximredko91/illusion/issues/new".toUri().buildUpon()
+        val uri = "https://github.com/maxim41291/illusion/issues/new".toUri().buildUpon()
             .appendQueryParameter("title", title)
             .appendQueryParameter("body", header)
             .apply { if (kind == "bug") appendQueryParameter("labels", "bug") }

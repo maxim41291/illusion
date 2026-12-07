@@ -27,7 +27,7 @@ import okhttp3.Request
  * convention) still works too, falling straight through as the only candidate.
  */
 class UpdateChecker(
-    private val owner: String = "maximredko91",
+    private val owner: String = "maxim41291",
     private val repo: String = "illusion"
 ) {
     private val http = OkHttpClient.Builder()
