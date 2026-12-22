@@ -94,6 +94,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -212,6 +214,13 @@ fun DetailsScreen(
     // собственного фона его пиксели прозрачны, и уезжающая карточка просвечивает насквозь.
     Box(modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         val item = state.item
+        val allProgress by viewModel.allProgress.collectAsState()
+        // A series card is its S1E1 under the hood, and the play button used to start exactly that
+        // no matter how far into the show the user was. It now continues from the episode watched
+        // last: that one if unfinished, the one after it if finished.
+        val playTarget = item?.let { nextEpisodeToPlay(it, state.episodes, allProgress) }
+        val targetProgress: com.illusion.app.data.local.entity.WatchProgressEntity? =
+            if (playTarget == null || playTarget.stableId == item.stableId) watchProgress else allProgress[playTarget.stableId]
         when {
             item != null -> DetailsContent(
                 item = item,
@@ -226,9 +235,11 @@ fun DetailsScreen(
                 onToggleFavorite = viewModel::toggleFavorite,
                 isWatched = watchProgress?.watched == true,
                 onToggleWatched = viewModel::toggleWatched,
-                hasStartedWatching = watchProgress?.let { it.positionMs > 0 && !it.watched } == true,
-                resumePositionMs = watchProgress?.positionMs ?: 0L,
-                totalDurationMs = watchProgress?.durationMs ?: 0L,
+                playTarget = playTarget ?: item,
+                episodeProgress = allProgress,
+                hasStartedWatching = targetProgress?.let { it.positionMs > 0 && !it.watched } == true,
+                resumePositionMs = targetProgress?.positionMs ?: 0L,
+                totalDurationMs = targetProgress?.durationMs ?: 0L,
                 download = download,
                 downloads = downloads,
                 // Скачивание тянет файл с того же NAS, что и воспроизведение, поэтому без
@@ -429,6 +440,8 @@ private fun DetailsContent(
     onToggleFavorite: () -> Unit,
     isWatched: Boolean,
     onToggleWatched: () -> Unit,
+    playTarget: MediaItemEntity = item,
+    episodeProgress: Map<String, com.illusion.app.data.local.entity.WatchProgressEntity> = emptyMap(),
     hasStartedWatching: Boolean,
     resumePositionMs: Long,
     totalDurationMs: Long,
@@ -955,8 +968,8 @@ private fun DetailsContent(
             // "Смотреть"/"Продолжить" alone said nothing about WHICH episode a series card would
             // start - the episode label makes the button's actual effect visible before tapping.
             playEpisodeLabel = if (item.seriesStableId != null) {
-                item.seasonNumber?.let { season ->
-                    item.episodeNumber?.let { episode ->
+                playTarget.seasonNumber?.let { season ->
+                    playTarget.episodeNumber?.let { episode ->
                         stringResource(R.string.details_season_episode, season, episode)
                     }
                 }
@@ -969,7 +982,7 @@ private fun DetailsContent(
             showDownload = item.seriesStableId == null,
             download = download,
             itemTitle = displayTitle,
-            onPlay = { onPlay(item.stableId) },
+            onPlay = { onPlay(playTarget.stableId) },
             onPlayTrailer = { headerTrailerItem?.let { onPlayTrailer(it.stableId) } },
             onStartDownload = onStartDownload,
             onRemoveDownload = onRemoveDownload,
@@ -1198,7 +1211,7 @@ private fun DetailsContent(
         }
 
         if (episodes.isNotEmpty()) {
-            EpisodeList(episodes, downloads, item.plot, onPlay, onPlaySeasonTrailer, onDownloadSeason, onDownloadEpisode, onRemoveEpisodeDownload, onRemoveSeasonDownloads)
+            EpisodeList(episodes, downloads, item.plot, onPlay, episodeProgress, onPlaySeasonTrailer, onDownloadSeason, onDownloadEpisode, onRemoveEpisodeDownload, onRemoveSeasonDownloads)
         }
 
         if (item.director.isNotEmpty()) {
@@ -1839,6 +1852,7 @@ private fun EpisodeList(
     /** The show's own synopsis - episodes that merely inherit it don't repeat it in their row. */
     seriesPlot: String?,
     onPlay: (String) -> Unit,
+    progress: Map<String, com.illusion.app.data.local.entity.WatchProgressEntity>,
     onPlaySeasonTrailer: (String) -> Unit,
     onDownloadSeason: (List<String>) -> Unit,
     onDownloadEpisode: (String) -> Unit,
@@ -2005,6 +2019,13 @@ private fun EpisodeList(
                         episode.title
                     ).joinToString(" · ")
                     val episodeSource = remember { MutableInteractionSource() }
+                    val episodeProgress = progress[episode.stableId]
+                    val episodeWatched = episodeProgress?.watched == true
+                    val episodeFraction = episodeProgress
+                        ?.takeIf { !it.watched && it.durationMs > 0 && it.positionMs > 0 }
+                        ?.let { (it.positionMs.toFloat() / it.durationMs).coerceIn(0f, 1f) } ?: 0f
+                    var plotExpanded by rememberSaveable(episode.stableId) { mutableStateOf(false) }
+                    var plotOverflows by remember(episode.stableId) { mutableStateOf(false) }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2021,6 +2042,23 @@ private fun EpisodeList(
                                 .background(MaterialTheme.colorScheme.surfaceVariant)
                         ) {
                             ThumbnailImage(episode.episodeThumbModel, contentDescription = null)
+                            // Watched and started episodes were indistinguishable from untouched
+                            // ones (user report): a tick for watched, a progress line for started.
+                            if (episodeWatched) {
+                                Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.45f)))
+                                Icon(
+                                    Icons.Default.CheckCircle,
+                                    contentDescription = stringResource(R.string.details_episode_watched),
+                                    tint = Color.White,
+                                    modifier = Modifier.align(Alignment.Center).size(28.dp)
+                                )
+                            } else if (episodeFraction > 0f) {
+                                LinearProgressIndicator(
+                                    progress = { episodeFraction },
+                                    trackColor = Color.Black.copy(alpha = 0.5f),
+                                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp)
+                                )
+                            }
                         }
                         Column(modifier = Modifier.padding(start = 12.dp).weight(1f)) {
                             // The premiere date used to sit in the same row as the title, taking
@@ -2029,6 +2067,7 @@ private fun EpisodeList(
                             // together with the runtime, not competing with the title for width.
                             Text(
                                 label.ifBlank { episode.title },
+                                color = if (episodeWatched) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -2047,7 +2086,9 @@ private fun EpisodeList(
                             // Episodes without their own <plot> inherit the show's, so every row
                             // repeated the synopsis already shown at the top of this screen -
                             // skipped entirely in that case. What's left is capped at two lines:
-                            // a full synopsis per row made a 33-episode season unreadable.
+                            // a full synopsis per row made a 33-episode season unreadable. Tapping
+                            // the text itself opens the rest - the row's own tap starts playback,
+                            // so the cut-off ending could not be read at all (user report).
                             episode.plot
                                 ?.takeIf { it.isNotBlank() && it != seriesPlot }
                                 ?.let {
@@ -2055,10 +2096,26 @@ private fun EpisodeList(
                                         it,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
+                                        maxLines = if (plotExpanded) Int.MAX_VALUE else 2,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(top = 4.dp)
+                                        onTextLayout = { if (!plotExpanded) plotOverflows = it.hasVisualOverflow },
+                                        modifier = Modifier
+                                            .padding(top = 4.dp)
+                                            .then(
+                                                if (plotOverflows || plotExpanded) Modifier.clickable { plotExpanded = !plotExpanded }
+                                                else Modifier
+                                            )
                                     )
+                                    if (plotOverflows || plotExpanded) {
+                                        Text(
+                                            stringResource(if (plotExpanded) R.string.details_episode_plot_less else R.string.details_episode_plot_more),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier
+                                                .clickable { plotExpanded = !plotExpanded }
+                                                .padding(vertical = 4.dp)
+                                        )
+                                    }
                                 }
                         }
                         when (downloads[episode.stableId]?.status) {
@@ -2159,4 +2216,26 @@ private fun AgeRatingBadge(label: String, modifier: Modifier = Modifier) {
             .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(6.dp))
             .padding(horizontal = 8.dp, vertical = 3.dp)
     )
+}
+
+
+/**
+ * Which episode a series' play button starts: the one watched most recently if it isn't finished,
+ * otherwise the one after it. A film, or a series nobody has started, is just [item].
+ */
+internal fun nextEpisodeToPlay(
+    item: MediaItemEntity,
+    episodes: List<MediaItemEntity>,
+    progress: Map<String, com.illusion.app.data.local.entity.WatchProgressEntity>
+): MediaItemEntity {
+    if (item.seriesStableId == null || episodes.isEmpty()) return item
+    val ordered = episodes.sortedWith(compareBy({ it.seasonNumber ?: 0 }, { it.episodeNumber ?: 0 }))
+    val lastIndex = ordered.indices
+        .filter { progress[ordered[it].stableId] != null }
+        .maxByOrNull { progress.getValue(ordered[it].stableId).updatedAt }
+        ?: return item
+    val last = ordered[lastIndex]
+    if (!progress.getValue(last.stableId).watched) return last
+    // Finished: the next one that isn't watched yet; a fully watched show goes back to the card's own episode.
+    return ordered.drop(lastIndex + 1).firstOrNull { progress[it.stableId]?.watched != true } ?: item
 }

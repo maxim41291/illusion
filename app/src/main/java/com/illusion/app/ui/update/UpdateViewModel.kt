@@ -63,6 +63,10 @@ class UpdateViewModel(
     private val _upToDateMessage = MutableStateFlow<String?>(null)
     val upToDateMessage: StateFlow<String?> = _upToDateMessage.asStateFlow()
 
+    /** A check the user started by hand is running - the Settings button shows it. */
+    private val _isChecking = MutableStateFlow(false)
+    val isChecking: StateFlow<Boolean> = _isChecking.asStateFlow()
+
     private val _installIntent = Channel<Intent>(Channel.BUFFERED)
     val installIntent: Flow<Intent> = _installIntent.receiveAsFlow()
 
@@ -161,7 +165,23 @@ class UpdateViewModel(
      * unless the release it finds is actually mandatory.
      */
     fun checkForUpdate(force: Boolean = false) {
+        if (force && _isChecking.value) return
         viewModelScope.launch {
+            if (!force) { runUpdateCheck(force); return@launch }
+            _isChecking.value = true
+            val startedAt = System.currentTimeMillis()
+            try {
+                // The answer is held back until the "searching" state has been on screen long
+                // enough to be seen - a fast reply made the button just blink.
+                runUpdateCheck(force) { kotlinx.coroutines.delay((MIN_CHECK_VISIBLE_MS - (System.currentTimeMillis() - startedAt)).coerceAtLeast(0)) }
+            } finally {
+                _isChecking.value = false
+            }
+        }
+    }
+
+    private suspend fun runUpdateCheck(force: Boolean, beforeResult: suspend () -> Unit = {}) {
+        kotlinx.coroutines.coroutineScope {
             val intervalHours = settingsRepository.updateCheckIntervalHours.first()
             val autoCheckDisabled = intervalHours <= 0
             if (!force) {
@@ -174,7 +194,7 @@ class UpdateViewModel(
                     minOf(intervalHours, MANDATORY_FALLBACK_CHECK_INTERVAL_HOURS)
                 }
                 val lastCheckedAt = settingsRepository.lastUpdateCheckAtMs.first()
-                if (System.currentTimeMillis() - lastCheckedAt < pollIntervalHours * 60 * 60 * 1000L) return@launch
+                if (System.currentTimeMillis() - lastCheckedAt < pollIntervalHours * 60 * 60 * 1000L) return@coroutineScope
             }
             settingsRepository.setLastUpdateCheckAtMs(System.currentTimeMillis())
             val source = settingsRepository.updateSource.first()
@@ -182,12 +202,13 @@ class UpdateViewModel(
                 val sourceId = settingsRepository.localUpdateSourceId.first()
                 if (sourceId == null) {
                     if (force) _upToDateMessage.value = "Не выбран источник для локальных обновлений"
-                    return@launch
+                    return@coroutineScope
                 }
                 localUpdateChecker.checkForUpdate(sourceId, BuildConfig.VERSION_CODE)
             } else {
                 updateChecker.checkForUpdate(BuildConfig.VERSION_CODE)
             }
+            beforeResult()
             when (result) {
                 is UpdateCheckResult.Failed -> {
                     if (force) {
@@ -214,20 +235,20 @@ class UpdateViewModel(
                     // same reasoning as "skip this version" below, a mandatory release must always
                     // reach the user regardless of what they'd rather not be bothered with for a
                     // routine one.
-                    if (autoCheckDisabled && !force && !result.info.mandatory) return@launch
+                    if (autoCheckDisabled && !force && !result.info.mandatory) return@coroutineScope
                     // Обычное обновление показываем не чаще выбранной периодичности: проверка
                     // теперь ходит в сеть чаще неё (ради обязательных релизов), и без этой
                     // проверки диалог всплывал бы каждые сутки при «раз в месяц».
                     val tooSoonForRegular = !force && !result.info.mandatory &&
                         System.currentTimeMillis() - settingsRepository.lastRegularUpdateShownAtMs.first() <
                         intervalHours * 60 * 60 * 1000L
-                    if (tooSoonForRegular) return@launch
+                    if (tooSoonForRegular) return@coroutineScope
                     // A "skip this version" from before a release was (re-)marked mandatory
                     // should never be able to suppress it once it is - see UpdateInfo.mandatory's
                     // own KDoc for why a mandatory release must always reach the user.
                     val previouslySkipped = !force && !result.info.mandatory &&
                         settingsRepository.skippedUpdateVersionCode.first() == result.info.versionCode
-                    if (previouslySkipped) return@launch
+                    if (previouslySkipped) return@coroutineScope
                     if (!result.info.mandatory) {
                         settingsRepository.setLastRegularUpdateShownAtMs(System.currentTimeMillis())
                     }
@@ -327,6 +348,7 @@ class UpdateViewModel(
     }
 
     companion object {
+        private const val MIN_CHECK_VISIBLE_MS = 900L
         /** How often the automatic check still runs even with "Автопроверка обновлений: Отключена" - just frequently enough that a `[MANDATORY]` release doesn't sit unreachable for weeks, not so often that "disabled" stops meaning anything. */
         private const val MANDATORY_FALLBACK_CHECK_INTERVAL_HOURS = 24
 

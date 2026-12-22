@@ -136,6 +136,9 @@ data class PlayerUiState(
     val subtitleTextSizePercent: Int = 100
 )
 
+private const val SCRUB_SEEK_INTERVAL_MS = 150L
+private const val PREVIEW_PLAYER_LINGER_MS = 20_000L
+
 @OptIn(UnstableApi::class)
 class PlayerViewModel(
     private val libraryRepository: LibraryRepository,
@@ -1074,6 +1077,143 @@ class PlayerViewModel(
         player.seekTo(positionMs.coerceAtLeast(0))
     }
 
+    // Live scrubbing, the way MX Player does it: while the finger is on the seek bar (or swiping
+    // across the picture) the player itself jumps to where the finger is, so the preview is the
+    // real frame, for any file, on its very first playback - the pre-cut sprite sheet could only
+    // ever exist from the second viewing on (user: "я хочу смотреть, а не ждать превью").
+    // Media3's scrubbing mode drops the audio track and skips codec flushes between seeks;
+    // CLOSEST_SYNC on top makes every jump land on a keyframe instead of decoding up to the exact
+    // millisecond, which over SMB on a 4K remux is the difference between a frame and a spinner.
+    // Seeks are throttled here: each one is a new read on the NAS.
+    private var scrubPlayer: ExoPlayer? = null
+    private var scrubSavedSeekParameters: androidx.media3.exoplayer.SeekParameters? = null
+    private var scrubTargetMs: Long? = null
+    private var scrubJob: Job? = null
+
+    fun scrubTo(positionMs: Long) {
+        if (cast.state.value.isCasting) return
+        val p = player
+        if (scrubPlayer !== p) {
+            scrubPlayer = p
+            scrubSavedSeekParameters = p.seekParameters
+            p.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
+            p.isScrubbingModeEnabled = true
+        }
+        scrubTargetMs = positionMs
+        if (scrubJob?.isActive == true) return
+        scrubJob = viewModelScope.launch {
+            while (true) {
+                val target = scrubTargetMs ?: break
+                scrubTargetMs = null
+                val duration = p.duration.takeIf { it != C.TIME_UNSET } ?: Long.MAX_VALUE
+                p.seekTo(target.coerceIn(0, duration))
+                delay(SCRUB_SEEK_INTERVAL_MS)
+            }
+        }
+    }
+
+    // Mini preview above the seek bar (what the user actually meant by "как в MX"): a SECOND,
+    // video-only player on the same file, paused, in scrubbing mode, drawing into a small
+    // SurfaceView over the bar while the main picture keeps playing. Real frames for any file from
+    // the first viewing, no sprite sheet to prepare. It is a persistent decoder instance, not the
+    // hundreds of configure() calls a MediaMetadataRetriever loop makes (that is what starved the
+    // main player - see PlaybackActivity). Tiny buffer: it only ever needs the keyframe under the
+    // finger, and everything it reads competes with playback for the same NAS link.
+    private val _previewPlayer = MutableStateFlow<ExoPlayer?>(null)
+    val previewPlayer: StateFlow<ExoPlayer?> = _previewPlayer.asStateFlow()
+    private var previewForItemId: String? = null
+    private var previewTargetMs: Long? = null
+    private var previewSeekJob: Job? = null
+    private var previewReleaseJob: Job? = null
+
+    fun previewScrubTo(positionMs: Long) {
+        if (cast.state.value.isCasting) return
+        val mediaItem = player.currentMediaItem ?: return
+        previewReleaseJob?.cancel()
+        val itemId = currentItem?.stableId
+        if (_previewPlayer.value == null || previewForItemId != itemId) {
+            releasePreviewPlayer()
+            previewForItemId = itemId
+            _previewPlayer.value = ExoPlayer.Builder(
+                appContext,
+                com.illusion.app.data.player.IllusionRenderersFactory(appContext, decoderModeForCurrentPlayer, sharpenAmountProvider = { 0f })
+            )
+                .setMediaSourceFactory(
+                    DefaultDataSource.Factory(appContext, dataSourceFactory).let { dsf ->
+                        DefaultMediaSourceFactory(
+                            appContext,
+                            com.illusion.app.data.player.IllusionExtractorsFactory(cuesSeekDisabledForCurrentPlayer, dsf)
+                        ).setDataSourceFactory(dsf)
+                    }
+                )
+                .setLoadControl(
+                    androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                        .setBufferDurationsMs(500, 1_000, 0, 0)
+                        .build()
+                )
+                .build()
+                .apply {
+                    trackSelectionParameters = trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                        .build()
+                    setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
+                    isScrubbingModeEnabled = true
+                    playWhenReady = false
+                    setMediaItem(
+                        mediaItem.buildUpon().setSubtitleConfigurations(emptyList()).build(),
+                        positionMs.coerceAtLeast(0)
+                    )
+                    prepare()
+                }
+            return
+        }
+        val p = _previewPlayer.value ?: return
+        previewTargetMs = positionMs
+        if (previewSeekJob?.isActive == true) return
+        previewSeekJob = viewModelScope.launch {
+            while (true) {
+                val target = previewTargetMs ?: break
+                previewTargetMs = null
+                p.seekTo(target.coerceAtLeast(0))
+                delay(SCRUB_SEEK_INTERVAL_MS)
+            }
+        }
+    }
+
+    /** Drag over: the preview player lingers for the next drag, then gives its decoder back. */
+    fun previewScrubEnd() {
+        previewReleaseJob?.cancel()
+        previewReleaseJob = viewModelScope.launch {
+            delay(PREVIEW_PLAYER_LINGER_MS)
+            releasePreviewPlayer()
+        }
+    }
+
+    private fun releasePreviewPlayer() {
+        previewSeekJob?.cancel()
+        previewSeekJob = null
+        previewTargetMs = null
+        _previewPlayer.value?.release()
+        _previewPlayer.value = null
+        previewForItemId = null
+    }
+
+    /** Finger lifted: back to ordinary playback, landing exactly on [positionMs]. */
+    fun scrubEnd(positionMs: Long) {
+        scrubJob?.cancel()
+        scrubJob = null
+        scrubTargetMs = null
+        scrubPlayer?.let { p ->
+            p.isScrubbingModeEnabled = false
+            scrubSavedSeekParameters?.let(p::setSeekParameters)
+        }
+        scrubPlayer = null
+        if (cast.state.value.isCasting) { cast.castSeekTo(positionMs); return }
+        val duration = player.duration.takeIf { it != C.TIME_UNSET } ?: Long.MAX_VALUE
+        player.seekTo(positionMs.coerceIn(0, duration))
+    }
+
     fun skipIntro() {
         currentItem?.introEndMs?.let { seekTo(it) }
     }
@@ -1351,6 +1491,7 @@ class PlayerViewModel(
     }
 
     override fun onCleared() {
+        releasePreviewPlayer()
         PlaybackActivity.isActive = false
         val item = currentItem
         if (item != null) {

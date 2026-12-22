@@ -189,6 +189,7 @@
     <string name="settings_about_updates">Обновления</string>
     <string name="settings_about_project">О проекте</string>
     <string name="settings_about_check_updates">Проверить обновления</string>
+    <string name="settings_about_checking_updates">Ищем обновления…</string>
     <string name="settings_about_libraries_hint">Компоненты приложения и их лицензии</string>
     <string name="settings_about_external_link">Открыть в браузере</string>
     <string name="settings_about_link_unavailable">Не удалось открыть ссылку. Проверьте наличие браузера.</string>
@@ -646,6 +647,9 @@
     <string name="player_aspect_ratio_fill">Растянуть</string>
 
     <string name="details_play">Смотреть</string>
+    <string name="details_episode_watched">Просмотрено</string>
+    <string name="details_episode_plot_more">Ещё</string>
+    <string name="details_episode_plot_less">Свернуть</string>
     <string name="details_continue_watching">Продолжить</string>
     <string name="details_resume_hint">Остановились на %1$s · просмотрено %2$d%% · осталось %3$s</string>
     <string name="details_trailer">Трейлер</string>

@@ -39,7 +39,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.runBlocking
+
+private const val THUMBNAIL_ATTEMPTS = 5
 
 class IllusionApplication : Application(), Configuration.Provider, SingletonImageLoader.Factory {
 
@@ -160,16 +163,45 @@ class IllusionApplication : Application(), Configuration.Provider, SingletonImag
      * finishes (see its own KDoc on decoder contention) - this has to keep running after that.
      */
     fun generateThumbnailIfMissing(item: com.illusion.app.data.local.entity.MediaItemEntity) {
+        // One waiter per title: every opening of the same episode asks again.
+        if (!pendingThumbnails.add(item.stableId)) return
         applicationScope.launch {
-            val existing = thumbnailRepository.getForItem(item.stableId)
-            // Спрайт есть, но старого формата (мелкие клетки) - пересоздаём: иначе кадр в
-            // «Продолжить просмотр» так и остался бы мыльным у всех, кто уже смотрел фильм.
-            val outdated = existing != null &&
-                existing.frameWidth < com.illusion.app.data.scan.ThumbnailGenerator.FRAME_WIDTH
-            if (existing != null && !outdated) return@launch
-            runCatching { thumbnailGenerator.generate(item) }.getOrNull()?.let { thumbnailRepository.save(it) }
+            try {
+                val existing = thumbnailRepository.getForItem(item.stableId)
+                // Спрайт есть, но старого формата (мелкие клетки) - пересоздаём: иначе кадр в
+                // «Продолжить просмотр» так и остался бы мыльным у всех, кто уже смотрел фильм.
+                val outdated = existing != null &&
+                    existing.frameWidth < com.illusion.app.data.scan.ThumbnailGenerator.FRAME_WIDTH
+                if (existing != null && !outdated) return@launch
+                // The player asks for this the moment it opens a title - i.e. while playback has
+                // the decoder, which is exactly when ThumbnailGenerator refuses to run. It used to
+                // be called once right there, got its "not now" and that was the end of it: no
+                // title opened since the background worker was removed ever got a preview (user
+                // report: no scrub preview at all). So wait for playback to end, and go again if
+                // playback cut a run short. One title at a time - they share the decoder too.
+                thumbnailMutex.withLock {
+                    repeat(THUMBNAIL_ATTEMPTS) {
+                        while (com.illusion.app.data.player.PlaybackActivity.isActive) kotlinx.coroutines.delay(3_000)
+                        val sprite = runCatching { thumbnailGenerator.generate(item) }
+                            .onFailure { android.util.Log.w("Thumbnails", "sprite failed for ${item.filePath}", it) }
+                            .getOrNull()
+                        if (sprite != null) {
+                            thumbnailRepository.save(sprite)
+                            android.util.Log.i("Thumbnails", "sprite ready for ${item.filePath}")
+                            return@withLock
+                        }
+                        // Not interrupted by playback: the file itself can't be read - don't loop on it.
+                        if (!com.illusion.app.data.player.PlaybackActivity.isActive) return@withLock
+                    }
+                }
+            } finally {
+                pendingThumbnails.remove(item.stableId)
+            }
         }
     }
+
+    private val pendingThumbnails = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val thumbnailMutex = kotlinx.coroutines.sync.Mutex()
 
     /**
      * Called by [com.illusion.app.ui.player.PlayerViewModel.onCleared] to save the final watch

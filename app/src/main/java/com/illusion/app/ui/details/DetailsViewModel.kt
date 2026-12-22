@@ -68,6 +68,12 @@ class DetailsViewModel(
         .map { list -> list.associateBy { it.stableId } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
+    /** Progress of every title by id - the episode list marks watched/started episodes from it, and a
+     *  series' play button picks the episode to continue with (it used to always offer S1E1). */
+    val allProgress: StateFlow<Map<String, WatchProgressEntity>> = watchProgressRepository.observeHistory()
+        .map { list: List<WatchProgressEntity> -> list.associateBy { entry -> entry.mediaItemStableId } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap<String, WatchProgressEntity>())
+
     val watchProgress: StateFlow<WatchProgressEntity?> = watchProgressRepository.observeProgress(stableId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 

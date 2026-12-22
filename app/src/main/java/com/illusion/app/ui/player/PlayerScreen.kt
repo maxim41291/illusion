@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
@@ -61,6 +62,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -84,6 +86,7 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -270,23 +273,16 @@ fun PlayerScreen(
     var resizeModeLabel by remember { mutableStateOf<String?>(null) }
     var sharpenToggleLabel by remember { mutableStateOf<String?>(null) }
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
-    // The seek-drag toast (GestureLayer, a full-screen sibling of this Column) used to center on
-    // the TRUE screen center via its own root Box, while CenterTransportControls below centers on
-    // the narrower area BETWEEN the top/bottom bars - two different points whenever the bars are
-    // showing, most visible in landscape where they eat a much bigger share of the height (real
-    // report: the dark seek-time backdrop sat visibly above the play/pause icon it should line up
-    // with). Measuring both bars' real heights lets GestureLayer apply the same offset
-    // CenterTransportControls effectively already gets "for free" from being nested between them.
-    // Latched (only ever grows, like rememberLatchedStatusBarsInsets elsewhere in this app) rather
-    // than a plain assignment - controls default to visible=true the moment playback becomes ready,
-    // so GestureLayer is already interactive for the FIRST frame or two before either bar's own
-    // onSizeChanged callback has fired even once. A swipe-seek landing in that narrow window read
-    // centerToastOffsetPx as (0-0)/2=0 - true screen center, not the play button's real center -
-    // showing the toast noticeably below it (reported: "отображается прямо под значком паузы").
-    // Once a real measurement lands moments later these can only be right, so never regressing to
-    // a smaller/zero value closes that whole window rather than just narrowing it.
-    var topBarHeightPx by remember { mutableIntStateOf(0) }
+    // Height of the bottom bar - the scrub preview is positioned off it. Latched (only ever
+    // grows): the first frames come before the bar's own onSizeChanged has fired.
     var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+    // The skip-intro / next-episode / to-the-scene banners sit in the bottom corner - exactly where
+    // the seek row is while the controls are up (user screenshot: the white "next episode" pill
+    // lying across the seek bar and the duration). Lifted above the bar for as long as it shows.
+    val bannerLiftPx by androidx.compose.animation.core.animateIntAsState(
+        targetValue = if (controlsVisible && !isLocked) bottomBarHeightPx else 0,
+        label = "bannerLift"
+    )
 
     // PlayerView sets its content frame's aspect ratio from onVideoSizeChanged, which the GL
     // effects pipeline never fires (see PlayerViewModel.updateAspectRatioFromTracks). Applying the
@@ -621,12 +617,12 @@ fun PlayerScreen(
                 holdToSeekEnabled = uiState.holdToSeekEnabled,
                 onSingleTap = { controlsVisible = !controlsVisible },
                 onDoubleTapSeek = viewModel::seekBy,
-                onSeekByCommit = viewModel::seekBy,
-                // Only meaningful while the bars (and so CenterTransportControls' own off-true-
-                // center position) are actually showing - with controls hidden there's no play/
-                // pause icon to line up with, and GestureLayer's own true-screen-center is already
-                // correct then.
-                centerToastOffsetPx = if (controlsVisible) (topBarHeightPx - bottomBarHeightPx) / 2 else 0,
+                durationMs = uiState.durationMs,
+                onScrubTo = viewModel::scrubTo,
+                onScrubEnd = viewModel::scrubEnd,
+                // The play/pause button is at the true screen centre now (see below), which is
+                // where GestureLayer puts this toast by itself - nothing to line up.
+                centerToastOffsetPx = 0,
                 onPinchZoom = { change ->
                     val updated = (videoZoom * change).coerceIn(1f, 2.5f)
                     if (updated != videoZoom) {
@@ -687,6 +683,7 @@ fun PlayerScreen(
                 exit = fadeOut(tween(com.illusion.app.ui.common.economicalDurationMs(300))) + slideOutVertically(tween(com.illusion.app.ui.common.economicalDurationMs(300)), targetOffsetY = { it / 2 }),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
+                    .offset { IntOffset(0, -bannerLiftPx) }
                     .padding(24.dp)
             ) {
                 SkipIntroBanner(onSkip = viewModel::skipIntro)
@@ -698,6 +695,7 @@ fun PlayerScreen(
                 exit = fadeOut(tween(com.illusion.app.ui.common.economicalDurationMs(300))) + slideOutVertically(tween(com.illusion.app.ui.common.economicalDurationMs(300)), targetOffsetY = { it / 2 }),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
+                    .offset { IntOffset(0, -bannerLiftPx) }
                     .padding(24.dp)
             ) {
                 SkipToPostCreditsBanner(onSkip = viewModel::skipToPostCredits)
@@ -709,6 +707,7 @@ fun PlayerScreen(
                 exit = fadeOut(tween(com.illusion.app.ui.common.economicalDurationMs(300))) + slideOutVertically(tween(com.illusion.app.ui.common.economicalDurationMs(300)), targetOffsetY = { it / 2 }),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
+                    .offset { IntOffset(0, -bannerLiftPx) }
                     .padding(24.dp)
             ) {
                 SkipCreditsBanner(onSkip = viewModel::playNext)
@@ -732,7 +731,7 @@ fun PlayerScreen(
                         .fillMaxSize()
                         .windowInsetsPadding(WindowInsets.safeDrawing)
                 ) {
-                    Box(modifier = Modifier.onSizeChanged { topBarHeightPx = maxOf(topBarHeightPx, it.height) }) {
+                    Box {
                     TopGradientBar(
                         title = uiState.title,
                         episodeLabel = uiState.episodeLabel,
@@ -764,39 +763,7 @@ fun PlayerScreen(
                         }
                     )
                     }
-                    Box(modifier = Modifier.fillMaxSize().weight(1f), contentAlignment = Alignment.Center) {
-                        // All three used to render unconditionally, stacked on the exact same
-                        // center point - a bare spinner was thin enough that the overlap with the
-                        // play button underneath wasn't obviously broken, but adding buffering%
-                        // text right below it made the collision plainly visible on-device (play
-                        // triangle and "39%" mashed together). Mutually exclusive now - only one
-                        // thing ever occupies this center spot at a time. GestureLayer's own
-                        // drag-seek toast ("1:15:34  +0:13") shares this exact same center point too
-                        // (see centerToastOffsetPx) but lives in a completely separate composable.
-                        // centerSeekToastVisible below closes that same gap for BOTH the spinner
-                        // (swiping again before a prior committed seek's buffering finished showed
-                        // the spinner's bare arc/"Буферизация" bleeding through the toast's own
-                        // background) AND the play/pause button itself (reported separately, with a
-                        // screenshot of the play triangle showing straight through the toast's own
-                        // time text - suppressing only the spinner branch left this button branch,
-                        // the `else` case below, still rendering unconditionally underneath it).
-                        if (centerSeekToastVisible) {
-                            // Nothing - the toast itself is the only thing that should show here
-                            // for as long as it's up.
-                        } else if (uiState.isLoading && uiState.error == null && !isLocked) {
-                            BufferingIndicator(
-                                bufferedPositionMs = uiState.bufferedPositionMs,
-                                currentPositionMs = uiState.currentPositionMs,
-                                color = Color.White
-                            )
-                        } else {
-                            CenterTransportControls(
-                                isPlaying = uiState.isPlaying,
-                                onTogglePlayPause = { bumpInteraction(); viewModel.togglePlayPause() },
-                                modifier = Modifier.focusRequester(controlsFocusRequester)
-                            )
-                        }
-                    }
+                    Spacer(Modifier.weight(1f))
                     Box(modifier = Modifier.onSizeChanged { bottomBarHeightPx = maxOf(bottomBarHeightPx, it.height) }) {
                     BottomGradientBar(
                         currentPositionMs = uiState.currentPositionMs,
@@ -807,12 +774,49 @@ fun PlayerScreen(
                         // of them with the same label on one screen read as a glitch.
                         hasNextEpisode = uiState.hasNextEpisode && !uiState.showSkipCredits,
                         isLocked = isLocked,
-                        onSeekTo = { position -> bumpInteraction(); viewModel.seekTo(position) },
+                        onSeekTo = { position -> bumpInteraction(); viewModel.seekTo(position); viewModel.previewScrubEnd() },
                         onSeekDragging = { bumpInteraction() },
-                        onSeekDragPositionChange = { seekDragPositionMs = it },
+                        onSeekDragPositionChange = { seekDragPositionMs = it; it?.let(viewModel::previewScrubTo) },
                         onNextEpisode = { bumpInteraction(); viewModel.playNext() },
                         onToggleLock = { bumpInteraction(); isLocked = true; lockIconVisible = true; controlsVisible = false }
                     )
+                    }
+                }
+                // Play/pause sits at the centre of the SCREEN, not between the two bars: the
+                // bottom bar is the taller one (seek row, sometimes a "next episode" row), so
+                // nested in the Column it sat visibly above the middle (user report) and jumped
+                // whenever that bar changed height.
+                Box(modifier = Modifier.align(Alignment.Center), contentAlignment = Alignment.Center) {
+                    // All three used to render unconditionally, stacked on the exact same
+                    // center point - a bare spinner was thin enough that the overlap with the
+                    // play button underneath wasn't obviously broken, but adding buffering%
+                    // text right below it made the collision plainly visible on-device (play
+                    // triangle and "39%" mashed together). Mutually exclusive now - only one
+                    // thing ever occupies this center spot at a time. GestureLayer's own
+                    // drag-seek toast ("1:15:34  +0:13") shares this exact same center point too
+                    // (see centerToastOffsetPx) but lives in a completely separate composable.
+                    // centerSeekToastVisible below closes that same gap for BOTH the spinner
+                    // (swiping again before a prior committed seek's buffering finished showed
+                    // the spinner's bare arc/"Буферизация" bleeding through the toast's own
+                    // background) AND the play/pause button itself (reported separately, with a
+                    // screenshot of the play triangle showing straight through the toast's own
+                    // time text - suppressing only the spinner branch left this button branch,
+                    // the `else` case below, still rendering unconditionally underneath it).
+                    if (centerSeekToastVisible) {
+                        // Nothing - the toast itself is the only thing that should show here
+                        // for as long as it's up.
+                    } else if (uiState.isLoading && uiState.error == null && !isLocked) {
+                        BufferingIndicator(
+                            bufferedPositionMs = uiState.bufferedPositionMs,
+                            currentPositionMs = uiState.currentPositionMs,
+                            color = Color.White
+                        )
+                    } else {
+                        CenterTransportControls(
+                            isPlaying = uiState.isPlaying,
+                            onTogglePlayPause = { bumpInteraction(); viewModel.togglePlayPause() },
+                            modifier = Modifier.focusRequester(controlsFocusRequester)
+                        )
                     }
                 }
                 // Positioned off bottomBarHeightPx (already measured above, independently of
@@ -825,9 +829,26 @@ fun PlayerScreen(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .windowInsetsPadding(WindowInsets.safeDrawing)
-                            .offset { IntOffset(0, -bottomBarHeightPx) }
+                            // Real padding, not offset {}: the lambda offset moves content through
+                            // a graphics layer, and a SurfaceView's surface is positioned by the
+                            // window from the View's own layout position - it ignores the layer,
+                            // so the live preview was drawn away from where Compose put it.
+                            // Just above the seek row itself, not above the whole bottom bar: with
+                            // the "next episode" row the bar is tall enough that the preview ended
+                            // up in the middle of a landscape screen (seen in a device screenshot).
+                            // It covers that row while the finger is down, which is fine.
+                            .padding(bottom = 60.dp)
+                            .padding(horizontal = 56.dp)
                             .fillMaxWidth(),
-                        contentAlignment = Alignment.Center
+                        // Rides along with the thumb, like MX Player's: bottom-centre of a
+                        // landscape screen is the middle of the picture, which is how the user
+                        // described it ("превью в центре экрана, а не над полосой").
+                        contentAlignment = androidx.compose.ui.BiasAlignment(
+                            horizontalBias = if (uiState.durationMs > 0) {
+                                (previewPositionMs.toFloat() / uiState.durationMs).coerceIn(0f, 1f) * 2f - 1f
+                            } else 0f,
+                            verticalBias = 1f
+                        )
                     ) {
                         val frame = uiState.thumbnailFrames?.let { tf ->
                             val index = (previewPositionMs / tf.intervalMs.coerceAtLeast(1))
@@ -835,7 +856,32 @@ fun PlayerScreen(
                                 .coerceIn(0, tf.frames.size - 1)
                             tf.frames.getOrNull(index)
                         }
-                        if (frame != null) {
+                        val previewPlayer by viewModel.previewPlayer.collectAsState()
+                        val livePreview = previewPlayer
+                        if (livePreview != null) {
+                            // Real frame from the second player (see PlayerViewModel.previewScrubTo).
+                            // A SurfaceView, not a TextureView: HDR stays correct. Media-overlay
+                            // z-order puts it above the main video surface.
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                val previewHeight = 100.dp
+                                val previewWidth = (previewHeight * uiState.videoAspectRatio).coerceIn(80.dp, 240.dp)
+                                Box(Modifier.border(1.dp, Color.White).padding(1.dp).background(Color.Black)) {
+                                    androidx.compose.runtime.key(livePreview) {
+                                        AndroidView(
+                                            factory = { ctx ->
+                                                android.view.SurfaceView(ctx).apply {
+                                                    setZOrderMediaOverlay(true)
+                                                    livePreview.setVideoSurfaceView(this)
+                                                }
+                                            },
+                                            onRelease = { livePreview.clearVideoSurfaceView(it) },
+                                            modifier = Modifier.width(previewWidth).height(previewHeight)
+                                        )
+                                    }
+                                }
+                                Text(formatTime(previewPositionMs), color = Color.White)
+                            }
+                        } else if (frame != null) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Image(
                                     bitmap = frame,
@@ -1070,7 +1116,9 @@ private fun GestureLayer(
     holdToSeekEnabled: Boolean,
     onSingleTap: () -> Unit,
     onDoubleTapSeek: (Long) -> Unit,
-    onSeekByCommit: (Long) -> Unit,
+    durationMs: Long,
+    onScrubTo: (Long) -> Unit,
+    onScrubEnd: (Long) -> Unit,
     centerToastOffsetPx: Int = 0,
     // Lets PlayerScreen suppress its own buffering spinner while the drag-seek toast below is
     // showing at Center alignment - both render at the exact same on-screen point (see
@@ -1106,6 +1154,11 @@ private fun GestureLayer(
     // in the drag toast drifted further from reality the longer playback ran before the swipe.
     // rememberUpdatedState keeps the read inside the gesture block always current.
     val latestPositionMs by rememberUpdatedState(currentPositionMs)
+    val latestDurationMs by rememberUpdatedState(durationMs)
+    var dragStartPositionMs by remember { mutableLongStateOf(0L) }
+    // Clamped to the file: the hint used to show a target past the end ("22:57" on a 22:32 episode).
+    fun seekTarget(deltaMs: Long): Long =
+        (dragStartPositionMs + deltaMs).coerceIn(0, latestDurationMs.takeIf { it > 0 } ?: Long.MAX_VALUE)
 
     var showVolume by remember { mutableStateOf(false) }
     var showBrightness by remember { mutableStateOf(false) }
@@ -1269,6 +1322,9 @@ private fun GestureLayer(
                         accumulatedDy = 0f
                         dragStartVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVolume.coerceAtLeast(1)
                         dragStartBrightness = activity?.let { currentBrightness(it) } ?: 0.5f
+                        // Fixed for the whole drag: the player follows the finger now, so the
+                        // live position is no longer "where the drag started".
+                        dragStartPositionMs = latestPositionMs
                     },
                     onDrag = { change, dragAmount ->
                         change.consume()
@@ -1323,17 +1379,19 @@ private fun GestureLayer(
                             }
                             DragMode.BRIGHTNESS -> {
                                 val fraction = -accumulatedDy / (size.height * VERTICAL_GESTURE_RANGE_FRACTION)
-                                val newBrightness = (dragStartBrightness + fraction).coerceIn(0.02f, 1f)
+                                val newBrightness = (dragStartBrightness + fraction).coerceIn(0f, 1f)
                                 activity?.let { setBrightness(it, newBrightness) }
                                 brightnessFraction = newBrightness
                                 pulseBrightness()
                             }
                             DragMode.SEEK -> {
                                 val deltaMs = (accumulatedDx / size.width * 120_000f).toLong()
-                                val targetMs = (latestPositionMs + deltaMs).coerceAtLeast(0)
-                                val sign = if (deltaMs >= 0) "+" else "-"
+                                val targetMs = seekTarget(deltaMs)
+                                val shownDeltaMs = targetMs - dragStartPositionMs
+                                val sign = if (shownDeltaMs >= 0) "+" else "-"
+                                onScrubTo(targetMs)
                                 showSeekToast(
-                                    text = "${formatTime(targetMs)}  $sign${formatTime(abs(deltaMs))}",
+                                    text = "${formatTime(targetMs)}  $sign${formatTime(abs(shownDeltaMs))}",
                                     alignment = Alignment.Center,
                                     autoHideMs = null
                                 )
@@ -1344,7 +1402,16 @@ private fun GestureLayer(
                     onDragEnd = {
                         if (mode == DragMode.SEEK) {
                             val deltaMs = (accumulatedDx / size.width * 120_000f).toLong()
-                            onSeekByCommit(deltaMs)
+                            onScrubEnd(seekTarget(deltaMs))
+                            showSeekToast(seekToastText.orEmpty(), Alignment.Center, autoHideMs = 400)
+                        }
+                        mode = DragMode.NONE
+                    },
+                    // Without this an interrupted swipe would leave the player in scrubbing mode,
+                    // i.e. with the audio track switched off.
+                    onDragCancel = {
+                        if (mode == DragMode.SEEK) {
+                            onScrubEnd(seekTarget((accumulatedDx / size.width * 120_000f).toLong()))
                             showSeekToast(seekToastText.orEmpty(), Alignment.Center, autoHideMs = 400)
                         }
                         mode = DragMode.NONE

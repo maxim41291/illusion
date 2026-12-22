@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Row
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -73,6 +74,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.size
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -111,6 +114,7 @@ internal fun ColumnScope.SettingsAboutCategory(
     effectiveDarkTheme: Boolean,
     sources: List<SmbSourceEntity>,
     upToDateMessage: String?,
+    isCheckingForUpdates: Boolean = false,
     onDismissUpToDateMessage: () -> Unit,
     onCheckForUpdates: () -> Unit,
     updateCheckIntervalHours: Flow<Int>,
@@ -183,11 +187,50 @@ internal fun ColumnScope.SettingsAboutCategory(
             SettingsGroup {
                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                     TvAwareButton(
-                        onClick = { onDismissUpToDateMessage(); onCheckForUpdates() },
+                        onClick = { if (!isCheckingForUpdates) { onDismissUpToDateMessage(); onCheckForUpdates() } },
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text(stringResource(R.string.settings_about_check_updates)) }
-                    if (upToDateMessage != null) {
-                        AboutUpdateStatus(upToDateMessage, effectiveDarkTheme)
+                    ) {
+                        // The button used to give no sign that anything was happening until the
+                        // answer arrived (user request): spinner + "searching" while the check
+                        // runs, cross-fading back to the label when it ends.
+                        androidx.compose.animation.AnimatedContent(
+                            targetState = isCheckingForUpdates,
+                            transitionSpec = {
+                                (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(350)) +
+                                    androidx.compose.animation.scaleIn(androidx.compose.animation.core.tween(350), initialScale = 0.92f))
+                                    .togetherWith(androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(250)))
+                            },
+                            contentAlignment = Alignment.Center,
+                            label = "checkUpdates"
+                        ) { checking ->
+                            if (checking) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    androidx.compose.material3.CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = androidx.compose.material3.LocalContentColor.current
+                                    )
+                                    Text(
+                                        stringResource(R.string.settings_about_checking_updates),
+                                        modifier = Modifier.padding(start = 10.dp)
+                                    )
+                                }
+                            } else {
+                                Text(stringResource(R.string.settings_about_check_updates))
+                            }
+                        }
+                    }
+                    // The result eases in under the button instead of popping in.
+                    var shownMessage by remember { mutableStateOf(upToDateMessage) }
+                    if (upToDateMessage != null) shownMessage = upToDateMessage
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = upToDateMessage != null,
+                        enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(400)) +
+                            androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(400)),
+                        exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(200)) +
+                            androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(200))
+                    ) {
+                        shownMessage?.let { AboutUpdateStatus(it, effectiveDarkTheme) }
                     }
                 }
                 SettingsDivider()

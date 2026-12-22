@@ -990,6 +990,7 @@ private fun SettingsRoute(
         factory = com.illusion.app.ui.update.UpdateViewModel.factory(app, app.updateChecker, app.localUpdateChecker, app.settingsRepository)
     )
     val upToDateMessage by updateViewModel.upToDateMessage.collectAsState()
+    val isCheckingForUpdates by updateViewModel.isChecking.collectAsState()
     SettingsScreen(
         category = category,
         onOpenCategory = { key -> navController.navigate(Destination.SettingsCategory(key)) },
@@ -1079,6 +1080,7 @@ private fun SettingsRoute(
         onDevAccessGranted = { navController.navigate(Destination.AddMedia) },
         onCheckForUpdates = { updateViewModel.checkForUpdate(force = true) },
         upToDateMessage = upToDateMessage,
+        isCheckingForUpdates = isCheckingForUpdates,
         onDismissUpToDateMessage = { updateViewModel.dismissUpToDateMessage() },
         updateCheckIntervalHours = updateViewModel.updateCheckIntervalHours,
         onUpdateCheckIntervalChange = { hours -> updateViewModel.setUpdateCheckIntervalHours(hours) },
