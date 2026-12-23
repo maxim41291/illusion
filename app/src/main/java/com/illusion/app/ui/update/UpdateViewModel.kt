@@ -26,6 +26,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 data class UpdateUiState(
@@ -35,6 +38,12 @@ data class UpdateUiState(
     /** 0f..1f, or null while the server hasn't reported a Content-Length yet (rare, but possible). */
     val downloadProgress: Float? = null,
     val downloadedFile: File? = null,
+    /**
+     * An install session is with the OS. Between "Установить" and the first thing the OS shows
+     * there are several silent seconds (Play Protect checks the .apk) - without this the button
+     * looked dead, got pressed again and started a second session.
+     */
+    val isInstalling: Boolean = false,
     val error: String? = null
 )
 
@@ -309,46 +318,72 @@ class UpdateViewModel(
         _state.update { it.copy(error = null) }
     }
 
+    /** Which step of UpdateInstaller's ladder the session now in flight belongs to. */
+    private var silentAttemptInFlight = false
+    private var installWatchdog: kotlinx.coroutines.Job? = null
+
     /**
-     * Installs the downloaded update, preferring the silent [PackageInstaller] session (no
-     * installer UI at all once this app is its own installer of record - see UpdateInstaller's
-     * KDoc) and falling back to the system-installer Intent when that session can't be started.
-     * The first time an update is installed at all, this instead redirects to the one-time
-     * "install unknown apps" toggle, which neither path can skip.
+     * Installs the downloaded update by UpdateInstaller's ladder: a session with no confirmation,
+     * then a session with the OS's own short confirmation, then the system installer. The first
+     * time an update is installed at all, this instead redirects to the one-time "install unknown
+     * apps" toggle, which no path can skip.
      */
     fun install() {
         val file = _state.value.downloadedFile ?: return
+        if (_state.value.isInstalling) return
         viewModelScope.launch {
             if (!UpdateInstaller.canInstallPackages(appContext)) {
                 _permissionSettingsIntent.send(UpdateInstaller.installPermissionSettingsIntent(appContext))
                 return@launch
             }
-            // Прошивка уже отказывала в тихой установке - не тратим на неё попытку, иначе
-            // обновление снова начнётся с ошибки перед обычным установщиком.
-            val silentRejectedBefore = settingsRepository.silentInstallRejected.first()
-            if (silentRejectedBefore || !UpdateInstaller.installSilently(appContext, file)) {
-                _installIntent.send(UpdateInstaller.installIntent(appContext, file))
-            }
+            // Прошивка уже отказывала в установке без подтверждения - сразу просим с подтверждением.
+            val silent = !settingsRepository.silentInstallRejected.first()
+            startSession(file, silent)
+        }
+    }
+
+    private suspend fun startSession(file: java.io.File, silent: Boolean) {
+        silentAttemptInFlight = silent
+        _state.update { it.copy(isInstalling = true) }
+        val committed = withContext(Dispatchers.IO) { UpdateInstaller.installWithSession(appContext, file, silent) }
+        if (!committed) {
+            _state.update { it.copy(isInstalling = false) }
+            _installIntent.send(UpdateInstaller.installIntent(appContext, file))
+            return
+        }
+        // Success replaces this process, a refusal arrives in onInstallFailed. What arrives as
+        // neither is a confirmation the user walked away from - give the button back after a while.
+        installWatchdog?.cancel()
+        installWatchdog = viewModelScope.launch {
+            delay(INSTALL_PENDING_TIMEOUT_MS)
+            _state.update { it.copy(isInstalling = false) }
         }
     }
 
     /**
-     * Запасной путь, когда систему не устроила тихая установка: открываем обычный системный
-     * установщик вместо того, чтобы показывать «система отклонила установку» и упираться в тупик.
-     *
-     * Отказ здесь - штатная ситуация, а не ошибка приложения: прошивки (HyperOS в том числе)
-     * вправе не пускать стороннего установщика мимо своего экрана подтверждения.
+     * Сессия не прошла. Отказ в установке БЕЗ подтверждения - штатный ответ прошивки (HyperOS):
+     * запоминаем его и повторяем той же сессией, но с подтверждением. Отказ и там - открываем
+     * системный установщик. Нажатая пользователем «Отмена» - не отказ, ничего не открываем.
      */
-    fun installViaSystemInstaller() {
+    fun onInstallFailed(outcome: com.illusion.app.data.update.InstallOutcome.Failed) {
         val file = _state.value.downloadedFile ?: return
+        installWatchdog?.cancel()
+        _state.update { it.copy(isInstalling = false) }
         viewModelScope.launch {
-            settingsRepository.setSilentInstallRejected(true)
-            _installIntent.send(UpdateInstaller.installIntent(appContext, file))
+            when {
+                silentAttemptInFlight -> {
+                    settingsRepository.setSilentInstallRejected()
+                    startSession(file, silent = false)
+                }
+                outcome.cancelledByUser -> Unit
+                else -> _installIntent.send(UpdateInstaller.installIntent(appContext, file))
+            }
         }
     }
 
     companion object {
         private const val MIN_CHECK_VISIBLE_MS = 900L
+        private const val INSTALL_PENDING_TIMEOUT_MS = 60_000L
         /** How often the automatic check still runs even with "Автопроверка обновлений: Отключена" - just frequently enough that a `[MANDATORY]` release doesn't sit unreachable for weeks, not so often that "disabled" stops meaning anything. */
         private const val MANDATORY_FALLBACK_CHECK_INTERVAL_HOURS = 24
 

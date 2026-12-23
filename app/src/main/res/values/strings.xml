@@ -139,6 +139,7 @@
     <string name="update_open_github">Открыть GitHub</string>
     <string name="update_ready_title">Обновление готово</string>
     <string name="update_ready_text">Новая версия скачана. Установить сейчас?</string>
+    <string name="update_action_installing">Устанавливается…</string>
     <string name="update_action_install">Установить</string>
     <string name="crash_report_title">Приложение недавно закрылось с ошибкой</string>
     <string name="crash_report_message">Можно отправить отчёт разработчику, чтобы помочь найти причину.</string>

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -50,7 +51,7 @@ fun UpdatePrompt(viewModel: UpdateViewModel) {
             runCatching { context.startActivity(intent) }.onFailure { launchFailed = true }
         }
     }
-    // Результат тихой установки (UpdateInstaller.installSilently): успех сюда не приходит - при
+    // Результат тихой установки (UpdateInstaller.installWithSession): успех сюда не приходит - при
     // удачном самообновлении процесс просто заменяется. Приходит либо просьба подтвердить, либо
     // отказ системы, и оба случая надо показать, а не проглотить.
     LaunchedEffect(Unit) {
@@ -61,8 +62,7 @@ fun UpdatePrompt(viewModel: UpdateViewModel) {
                 is com.illusion.app.data.update.InstallOutcome.Failed -> {
                     // Не тупик, а переход на обычный путь: прошивка вправе не пускать тихую
                     // установку, и пользователю в этот момент нужен установщик, а не сообщение.
-                    android.util.Log.w("UpdateDialog", "silent install rejected: ${outcome.message}")
-                    viewModel.installViaSystemInstaller()
+                    viewModel.onInstallFailed(outcome)
                 }
             }
         }
@@ -110,6 +110,7 @@ fun UpdatePrompt(viewModel: UpdateViewModel) {
         )
         uiState.downloadedFile != null && !installPromptDismissed -> InstallReadyDialog(
             mandatory = mandatory,
+            installing = uiState.isInstalling,
             onInstall = { viewModel.install() },
             onLater = { installPromptDismissed = true }
         )
@@ -230,12 +231,22 @@ private fun DownloadErrorDialog(
 }
 
 @Composable
-private fun InstallReadyDialog(mandatory: Boolean, onInstall: () -> Unit, onLater: () -> Unit) {
+private fun InstallReadyDialog(mandatory: Boolean, installing: Boolean, onInstall: () -> Unit, onLater: () -> Unit) {
     AlertDialog(
         onDismissRequest = if (mandatory) {{}} else onLater,
         title = { Text(stringResource(R.string.update_ready_title)) },
         text = { Text(stringResource(R.string.update_ready_text)) },
-        confirmButton = { TextButton(onClick = onInstall) { Text(stringResource(R.string.update_action_install)) } },
+        confirmButton = {
+            TextButton(onClick = onInstall, enabled = !installing) {
+                if (installing) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        modifier = Modifier.padding(end = 8.dp).size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+                }
+                Text(stringResource(if (installing) R.string.update_action_installing else R.string.update_action_install))
+            }
+        },
         dismissButton = if (mandatory) null else {
             { TextButton(onClick = onLater) { Text(stringResource(R.string.update_action_later)) } }
         }

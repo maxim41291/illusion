@@ -61,7 +61,9 @@ class SettingsRepository(private val context: Context) {
         val LAST_NOTIFIED_UPDATE_VERSION_CODE = intPreferencesKey("last_notified_update_version_code")
         val UPDATE_CHECK_INTERVAL_HOURS = intPreferencesKey("update_check_interval_hours")
         val LAST_REGULAR_UPDATE_SHOWN_AT_MS = longPreferencesKey("last_regular_update_shown_at_ms")
-        val SILENT_INSTALL_REJECTED = booleanPreferencesKey("silent_install_rejected")
+        // Not the old boolean "silent_install_rejected": that one was permanent and its reason was
+        // never recorded, so it is deliberately left behind and the question is asked once more.
+        val SILENT_INSTALL_REJECTED_ON = stringPreferencesKey("silent_install_rejected_on")
         val TV_OVERSCAN_MARGIN_PERCENT = intPreferencesKey("tv_overscan_margin_percent")
         val UPDATE_SOURCE = stringPreferencesKey("update_source")
         val LOCAL_UPDATE_SOURCE_ID = longPreferencesKey("local_update_source_id")
@@ -516,10 +518,12 @@ class SettingsRepository(private val context: Context) {
      * видел ошибку перед обычным установщиком. Один отказ - достаточный ответ: разрешение на
      * тихую установку не появляется само.
      */
-    val silentInstallRejected: Flow<Boolean> = context.dataStore.data.map { it[Keys.SILENT_INSTALL_REJECTED] ?: false }
+    val silentInstallRejected: Flow<Boolean> =
+        context.dataStore.data.map { it[Keys.SILENT_INSTALL_REJECTED_ON] == android.os.Build.FINGERPRINT }
 
-    suspend fun setSilentInstallRejected(value: Boolean) {
-        context.dataStore.edit { it[Keys.SILENT_INSTALL_REJECTED] = value }
+    /** Remembered per firmware build: a system update may change the answer, so it is asked again. */
+    suspend fun setSilentInstallRejected() {
+        context.dataStore.edit { it[Keys.SILENT_INSTALL_REJECTED_ON] = android.os.Build.FINGERPRINT }
     }
 
     val lastRegularUpdateShownAtMs: Flow<Long> = context.dataStore.data.map { it[Keys.LAST_REGULAR_UPDATE_SHOWN_AT_MS] ?: 0L }

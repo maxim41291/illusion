@@ -7,27 +7,38 @@ import android.content.pm.PackageInstaller
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 
-/** Outcome of a [UpdateInstaller.installSilently] session, as far as the app can observe it. */
+/** Outcome of a [UpdateInstaller.installWithSession] session, as far as the app can observe it. */
 sealed interface InstallOutcome {
     /** The OS decided this install needs confirmation after all - [intent] opens its own dialog. */
     data class NeedsUserAction(val intent: Intent) : InstallOutcome
 
-    /** Session failed; [message] is the OS's own reason, usually worth showing verbatim. */
-    data class Failed(val message: String?) : InstallOutcome
+    /** Session failed; [status] is PackageInstaller's STATUS_*, [message] the OS's own reason. */
+    data class Failed(val status: Int, val message: String?) : InstallOutcome {
+        /** Stock Android's wording for "the user pressed Cancel on the confirmation". */
+        val cancelledByUser: Boolean
+            get() = status == PackageInstaller.STATUS_FAILURE_ABORTED && message?.contains("User rejected", ignoreCase = true) == true
+    }
 }
 
 /**
- * Receives the result of the install session started by [UpdateInstaller.installSilently].
+ * Receives the result of the install session started by [UpdateInstaller.installWithSession].
  *
  * Success is deliberately not reported: a successful self-update replaces this very process, so
  * nothing would be left to observe it. Only the two cases the app can still act on are forwarded -
- * "the OS wants the user to confirm" (the fallback path, which is what happens until this app
- * becomes the installer of record for itself) and an outright failure.
+ * "the OS wants the user to confirm" and an outright failure. Every status is also written to
+ * logcat right here: the reason for the very first refusal on HyperOS was never recorded
+ * anywhere, and that left the question "why does it refuse" unanswerable later.
  */
 class UpdateInstallReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
-        when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
+        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+        android.util.Log.i(
+            "UpdateInstaller",
+            "session status=$status legacy=${intent.getIntExtra("android.content.pm.extra.LEGACY_STATUS", 0)} message=$message"
+        )
+        when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 val confirmation = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT)
                 if (confirmation != null) {
@@ -41,9 +52,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                 }
             }
             PackageInstaller.STATUS_SUCCESS -> Unit
-            else -> UpdateInstaller.report(
-                InstallOutcome.Failed(intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE))
-            )
+            else -> UpdateInstaller.report(InstallOutcome.Failed(status, message))
         }
     }
 }

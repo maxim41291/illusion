@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
@@ -13,25 +14,24 @@ import java.io.File
 /**
  * Installs a downloaded update .apk.
  *
- * Two paths, in order of preference:
+ * Three steps, each tried only when the previous one was refused:
  *
- * 1. [installSilently] - a real [PackageInstaller] session. On Android 12+ an app may update
- *    *itself* with no confirmation dialog at all, provided it holds
- *    `UPDATE_PACKAGES_WITHOUT_USER_ACTION` and was itself the installer of the version being
- *    replaced. That last part is why the first update after this path ships still shows the
- *    system dialog: the currently installed build was put there by a browser/adb, not by this
- *    app. Confirm it once and every later update applies in the background - the same mechanism
- *    app stores outside Play (RuStore et al.) use for their own silent updates. Android 14's
- *    `setRequestUpdateOwnership` is deliberately NOT used: it needs the privileged
- *    `ENFORCE_UPDATE_OWNERSHIP` permission, which an ordinary app cannot hold.
- * 2. [installIntent] - the classic ACTION_VIEW hand-off to the system installer, kept as the
- *    fallback for anything the session path can't do (a device that refuses the session, or a
- *    confirmation the OS insists on anyway).
+ * 1. [installWithSession] with `silent = true` - a [PackageInstaller] session asking for no
+ *    confirmation at all (Android 12+, `UPDATE_PACKAGES_WITHOUT_USER_ACTION`). Stock Android
+ *    allows an app to update ITSELF this way without being its own installer of record (AOSP has
+ *    a separate self-update branch) - the earlier belief here that "the previous version must
+ *    have been installed by this app" was wrong. HyperOS refuses it all the same: on a Xiaomi 17
+ *    (OS4.0, Android 17, 2026-12-23) the session passed Play Protect and then came back as
+ *    `STATUS_FAILURE_ABORTED`, legacy -115, "INSTALL_FAILED_ABORTED: Permission denied". That
+ *    refusal is remembered per firmware build (SettingsRepository.silentInstallRejected).
+ * 2. The same session WITHOUT that request: the OS answers `STATUS_PENDING_USER_ACTION` and shows
+ *    its short "update this app?" confirmation. This is how self-updating apps that are not
+ *    stores do it, and it leaves this app recorded as its own installer.
+ * 3. [installIntent] - the ACTION_VIEW hand-off to whatever app handles .apk files, i.e. the full
+ *    installer screen with the firmware's scan. Last resort only.
  *
- * Neither path can skip the one-time "install unknown apps" gate ([canInstallPackages]) - that's
- * Android's security model for non-Play installs, not a gap here. Vendor scanners (Play Protect,
- * MIUI's own) are likewise outside app control; the silent path simply doesn't open the installer
- * UI they hook into.
+ * Neither path can skip the one-time "install unknown apps" gate ([canInstallPackages]), and
+ * Play Protect / the firmware's own checks are outside app control.
  */
 object UpdateInstaller {
     /** False the very first time this app tries to install an update - see [installPermissionSettingsIntent]. */
@@ -43,18 +43,22 @@ object UpdateInstaller {
         Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, ("package:${context.packageName}").toUri())
 
     /**
-     * Commits [apkFile] as a self-update session. Returns false if the session couldn't even be
-     * created or written (no space, denied, an OS that refuses) - the caller then falls back to
-     * [installIntent]. A true return only means the session was handed to the OS: what happens
-     * next arrives on [installOutcomeFlow], or, on success, as this process being replaced.
+     * Commits [apkFile] as a self-update session; [silent] asks the OS to skip its confirmation.
+     * Returns false if the session couldn't even be created or written (no space, an OS that
+     * refuses) - the caller then moves on to the next step. A true return only means the session
+     * was handed to the OS: what happens next arrives on [installOutcomeFlow], or, on success, as
+     * this process being replaced. Copies the whole .apk, so never call it on the main thread.
      */
-    fun installSilently(context: Context, apkFile: File): Boolean {
+    fun installWithSession(context: Context, apkFile: File, silent: Boolean): Boolean {
         val installer = context.packageManager.packageInstaller
         var sessionId = -1
         return try {
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
                 setAppPackageName(context.packageName)
-                if (Build.VERSION.SDK_INT >= 31) {
+                setSize(apkFile.length())
+                setInstallReason(PackageManager.INSTALL_REASON_USER)
+                if (Build.VERSION.SDK_INT >= 33) setPackageSource(PackageInstaller.PACKAGE_SOURCE_DOWNLOADED_FILE)
+                if (silent && Build.VERSION.SDK_INT >= 31) {
                     setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
                 }
             }
@@ -66,12 +70,13 @@ object UpdateInstaller {
                 }
                 session.commit(statusReceiver(context, sessionId).intentSender)
             }
+            android.util.Log.i("UpdateInstaller", "session $sessionId committed, silent=$silent")
             true
         } catch (e: Exception) {
             // A failed session leaves a staged copy of the apk behind - drop it rather than leak
             // the space until the OS gets around to it.
             if (sessionId >= 0) runCatching { installer.abandonSession(sessionId) }
-            android.util.Log.w("UpdateInstaller", "Silent install session failed", e)
+            android.util.Log.w("UpdateInstaller", "install session failed, silent=$silent", e)
             false
         }
     }
