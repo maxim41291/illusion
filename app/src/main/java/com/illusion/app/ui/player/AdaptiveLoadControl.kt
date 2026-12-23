@@ -26,8 +26,21 @@ import com.illusion.app.domain.model.PlayerBufferSize
  *   marginal-bandwidth 4K file's post-stall recovery feel stuck for a long time, worse than
  *   before). The min/max target is what actually reduces stall frequency; this threshold only
  *   needs to be just large enough to avoid immediately re-stalling.
+ *
+ * [capBufferBytes] (TV mode / economical profile / low-end device - see
+ * PlayerViewModel.constrainedDevice) adds a size limit on top of the durations above. Without it
+ * Media3 sizes the buffer from the selected tracks, ~144 MB for video+audio, all of it byte arrays
+ * on the Java heap - on a 2 GB TV box a high-bitrate remux with a 3-5 minute target can get there.
+ * With the cap, loading pauses at [CAPPED_BUFFER_BYTES] and resumes as playback drains it; a
+ * high-bitrate file simply holds fewer seconds than the profile asks for. Size wins over time
+ * here (prioritizeTimeOverSizeThresholds = false, Media3's own default, set explicitly because
+ * the cap is meaningless without it). The phone is untouched: same builder calls as before.
  */
-fun buildAdaptiveLoadControl(context: Context, bufferSize: PlayerBufferSize): LoadControl {
+fun buildAdaptiveLoadControl(
+    context: Context,
+    bufferSize: PlayerBufferSize,
+    capBufferBytes: Boolean = false
+): LoadControl {
     val profile = when (bufferSize) {
         PlayerBufferSize.AUTO -> autoProfile(estimateDownstreamKbps(context))
         PlayerBufferSize.INCREASED -> BufferProfile(
@@ -51,8 +64,19 @@ fun buildAdaptiveLoadControl(context: Context, bufferSize: PlayerBufferSize): Lo
             profile.bufferForPlaybackMs,
             profile.bufferForPlaybackAfterRebufferMs
         )
+        .apply {
+            if (capBufferBytes) {
+                setTargetBufferBytes(CAPPED_BUFFER_BYTES)
+                setPrioritizeTimeOverSizeThresholds(false)
+                // Media3 1.11 keeps a separate flag for local files (a completed download).
+                setPrioritizeTimeOverSizeThresholdsForLocalPlayback(false)
+            }
+        }
         .build()
 }
+
+/** Buffer size limit for constrained devices - see [buildAdaptiveLoadControl]. */
+private const val CAPPED_BUFFER_BYTES = 64 * 1024 * 1024
 
 private fun autoProfile(bandwidthKbps: Int): BufferProfile = when {
     bandwidthKbps in 0..4_000 -> BufferProfile(

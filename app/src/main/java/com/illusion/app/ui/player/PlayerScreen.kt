@@ -273,6 +273,9 @@ fun PlayerScreen(
     var resizeModeLabel by remember { mutableStateOf<String?>(null) }
     var sharpenToggleLabel by remember { mutableStateOf<String?>(null) }
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+    // Which PlayerView the subtitle style was last applied to, and with which settings - see the
+    // AndroidView update block. Plain holder, not state: nothing has to recompose when it changes.
+    val appliedSubtitleStyle = remember { arrayOfNulls<Any>(2) }
     // Height of the bottom bar - the scrub preview is positioned off it. Latched (only ever
     // grows): the first frames come before the bar's own onSizeChanged has fired.
     var bottomBarHeightPx by remember { mutableIntStateOf(0) }
@@ -587,21 +590,35 @@ fun PlayerScreen(
                 // backgroundAlpha is the per-glyph "подложка" directly behind the text - windowColor
                 // (the larger padded box around the whole cue) is left fully transparent since that's
                 // not what "opacity" here refers to. edgeType/edgeColor stay Media3's own defaults.
-                val backgroundAlpha = (uiState.subtitleBackgroundOpacity * 255 / 100).coerceIn(0, 255)
-                val backgroundColor = (backgroundAlpha shl 24) or 0x000000
-                view.subtitleView?.setStyle(
-                    CaptionStyleCompat(
-                        uiState.subtitleTextColor,
-                        backgroundColor,
-                        Color.Transparent.toArgb(),
-                        CaptionStyleCompat.EDGE_TYPE_OUTLINE,
-                        Color.Black.toArgb(),
-                        null
+                //
+                // This block runs on every recomposition, i.e. twice a second from the position
+                // ticker, and each setStyle/setFractionalTextSize makes SubtitleView rebuild and
+                // redraw its cues - so the style is only pushed when the settings changed or the
+                // view is a new one (a fresh PlayerView starts with Media3's defaults).
+                val subtitleStyleKey = Triple(
+                    uiState.subtitleTextColor,
+                    uiState.subtitleBackgroundOpacity,
+                    uiState.subtitleTextSizePercent
+                )
+                if (appliedSubtitleStyle[0] !== view || appliedSubtitleStyle[1] != subtitleStyleKey) {
+                    appliedSubtitleStyle[0] = view
+                    appliedSubtitleStyle[1] = subtitleStyleKey
+                    val backgroundAlpha = (uiState.subtitleBackgroundOpacity * 255 / 100).coerceIn(0, 255)
+                    val backgroundColor = (backgroundAlpha shl 24) or 0x000000
+                    view.subtitleView?.setStyle(
+                        CaptionStyleCompat(
+                            uiState.subtitleTextColor,
+                            backgroundColor,
+                            Color.Transparent.toArgb(),
+                            CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                            Color.Black.toArgb(),
+                            null
+                        )
                     )
-                )
-                view.subtitleView?.setFractionalTextSize(
-                    SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * (uiState.subtitleTextSizePercent / 100f)
-                )
+                    view.subtitleView?.setFractionalTextSize(
+                        SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * (uiState.subtitleTextSizePercent / 100f)
+                    )
+                }
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -620,6 +637,7 @@ fun PlayerScreen(
                 durationMs = uiState.durationMs,
                 onScrubTo = viewModel::scrubTo,
                 onScrubEnd = viewModel::scrubEnd,
+                onScrubCancel = viewModel::scrubCancel,
                 // The play/pause button is at the true screen centre now (see below), which is
                 // where GestureLayer puts this toast by itself - nothing to line up.
                 centerToastOffsetPx = 0,
@@ -825,6 +843,18 @@ fun PlayerScreen(
                 // bottomBarHeightPx, unlike the two previous attempts at keeping this self-contained
                 // inside BottomGradientBar (see its own KDoc on onSeekDragPositionChange).
                 seekDragPositionMs?.let { previewPositionMs ->
+                    // Every way this preview leaves the screen starts the preview player's release
+                    // countdown, not only the slider's onValueChangeFinished (-> onSeekTo above):
+                    // that callback never comes when the controls auto-hide or PiP starts with the
+                    // finger resting on the bar - the Slider is simply gone - and the second
+                    // player then kept its decoder until the screen closed. The position is
+                    // cleared too, or the stale preview flashed when the controls came back.
+                    DisposableEffect(Unit) {
+                        onDispose {
+                            seekDragPositionMs = null
+                            viewModel.previewScrubEnd()
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -850,11 +880,19 @@ fun PlayerScreen(
                             verticalBias = 1f
                         )
                     ) {
-                        val frame = uiState.thumbnailFrames?.let { tf ->
+                        // The sprite is one decoded sheet (see ThumbnailFrames) - this picks the
+                        // cell for the position, null when the sheet on disk is smaller than its
+                        // own description says.
+                        val thumbnails = uiState.thumbnailFrames
+                        val frameOffset = thumbnails?.let { tf ->
                             val index = (previewPositionMs / tf.intervalMs.coerceAtLeast(1))
                                 .toInt()
-                                .coerceIn(0, tf.frames.size - 1)
-                            tf.frames.getOrNull(index)
+                                .coerceIn(0, tf.frameCount - 1)
+                            val x = (index % tf.columns) * tf.frameWidth
+                            val y = (index / tf.columns) * tf.frameHeight
+                            IntOffset(x, y).takeIf {
+                                x + tf.frameWidth <= tf.sheet.width && y + tf.frameHeight <= tf.sheet.height
+                            }
                         }
                         val previewPlayer by viewModel.previewPlayer.collectAsState()
                         val livePreview = previewPlayer
@@ -881,16 +919,21 @@ fun PlayerScreen(
                                 }
                                 Text(formatTime(previewPositionMs), color = Color.White)
                             }
-                        } else if (frame != null) {
+                        } else if (thumbnails != null && frameOffset != null) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Image(
-                                    bitmap = frame,
-                                    contentDescription = null,
+                                Canvas(
                                     modifier = Modifier
                                         .width(160.dp)
                                         .height(90.dp)
                                         .border(1.dp, Color.White)
-                                )
+                                ) {
+                                    drawImage(
+                                        image = thumbnails.sheet,
+                                        srcOffset = frameOffset,
+                                        srcSize = androidx.compose.ui.unit.IntSize(thumbnails.frameWidth, thumbnails.frameHeight),
+                                        dstSize = androidx.compose.ui.unit.IntSize(size.width.roundToInt(), size.height.roundToInt())
+                                    )
+                                }
                                 Text(formatTime(previewPositionMs), color = Color.White)
                             }
                         } else {
@@ -947,10 +990,18 @@ fun PlayerScreen(
         // Stays mounted at all times (not gated behind `if (showSpeedDialog)` like the other
         // dialogs below) so its slide-in/out animation actually has something to animate - see the
         // KDoc on PlayerSettingsPanel itself.
+        //
+        // The format summary (string building plus MediaCodecList lookups, on the main thread) used
+        // to be computed here on every recomposition - twice a second for the whole film, for a
+        // panel that is almost never open. Now only while it is; the last text is kept so the
+        // slide-out animation doesn't show the line going blank.
+        val settingsPanelOpen = showSpeedDialog && !isInPip
+        val lastVideoFormatSummary = remember { arrayOf("") }
+        if (settingsPanelOpen) lastVideoFormatSummary[0] = viewModel.currentVideoFormatSummary()
         PlayerSettingsPanel(
-            visible = showSpeedDialog && !isInPip,
+            visible = settingsPanelOpen,
             currentSpeed = uiState.playbackSpeed,
-            videoFormatSummary = viewModel.currentVideoFormatSummary(),
+            videoFormatSummary = lastVideoFormatSummary[0],
             decoderMode = uiState.decoderMode,
             onDecoderModeChange = viewModel::setDecoderMode,
             sharpenEnabled = uiState.sharpenEnabled,
@@ -1119,6 +1170,8 @@ private fun GestureLayer(
     durationMs: Long,
     onScrubTo: (Long) -> Unit,
     onScrubEnd: (Long) -> Unit,
+    // The layer went away with a swipe possibly still in progress - see the DisposableEffect below.
+    onScrubCancel: () -> Unit = {},
     centerToastOffsetPx: Int = 0,
     // Lets PlayerScreen suppress its own buffering spinner while the drag-seek toast below is
     // showing at Center alignment - both render at the exact same on-screen point (see
@@ -1138,6 +1191,16 @@ private fun GestureLayer(
         onCenterToastVisibleChange(false)
         Box(modifier = modifier)
         return
+    }
+
+    // A swipe-seek puts the player into scrubbing mode (audio off) until onDragEnd/onDragCancel.
+    // Neither is called when the gesture coroutine is simply cancelled - this layer leaving the
+    // composition (PiP starting mid-swipe) or being disabled (the early return above; it disposes
+    // everything below it) - and the film then went on without sound. Placed after that early
+    // return on purpose, so both cases dispose it. A no-op when no swipe was in progress.
+    val latestOnScrubCancel by rememberUpdatedState(onScrubCancel)
+    DisposableEffect(Unit) {
+        onDispose { latestOnScrubCancel() }
     }
 
     val context = LocalContext.current

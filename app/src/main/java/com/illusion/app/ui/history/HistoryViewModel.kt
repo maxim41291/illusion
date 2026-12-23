@@ -20,10 +20,21 @@ class HistoryViewModel(
     libraryRepository: LibraryRepository,
     private val watchProgressRepository: WatchProgressRepository
 ) : ViewModel() {
-    val entries: StateFlow<List<HistoryEntry>> = watchProgressRepository.observeHistory()
-        .map { history ->
-            history.mapNotNull { progress ->
-                libraryRepository.getVisibleById(progress.mediaItemStableId)?.let { HistoryEntry(it, progress) }
+    // One JOIN instead of a getVisibleById() per history row on every change of the table - with
+    // a few hundred rows that was a few hundred queries each time playback saved its position.
+    val entries: StateFlow<List<HistoryEntry>> = watchProgressRepository.observeVisibleHistory()
+        .map { rows ->
+            rows.map { row ->
+                HistoryEntry(
+                    row.item,
+                    WatchProgressEntity(
+                        mediaItemStableId = row.item.stableId,
+                        positionMs = row.progressPositionMs,
+                        durationMs = row.progressDurationMs,
+                        watched = row.progressWatched,
+                        updatedAt = row.progressUpdatedAt
+                    )
+                )
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())

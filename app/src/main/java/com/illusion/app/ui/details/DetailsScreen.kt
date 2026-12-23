@@ -218,9 +218,13 @@ fun DetailsScreen(
         // A series card is its S1E1 under the hood, and the play button used to start exactly that
         // no matter how far into the show the user was. It now continues from the episode watched
         // last: that one if unfinished, the one after it if finished.
-        val playTarget = item?.let { nextEpisodeToPlay(it, state.episodes, allProgress) }
+        // remember: it sorts the whole episode list, and this scope re-runs on every download
+        // progress tick and every marker-search progress update.
+        val playTarget = remember(item, state.episodes, allProgress) {
+            item?.let { nextEpisodeToPlay(it, state.episodes, allProgress) }
+        }
         val targetProgress: com.illusion.app.data.local.entity.WatchProgressEntity? =
-            if (playTarget == null || playTarget.stableId == item.stableId) watchProgress else allProgress[playTarget.stableId]
+            if (playTarget == null || playTarget.stableId == item?.stableId) watchProgress else allProgress[playTarget.stableId]
         when {
             item != null -> DetailsContent(
                 item = item,
@@ -1859,9 +1863,13 @@ private fun EpisodeList(
     onRemoveEpisodeDownload: (String) -> Unit,
     onRemoveSeasonDownloads: (List<String>) -> Unit
 ) {
-    val bySeason = episodes
-        .sortedWith(compareBy({ it.seasonNumber ?: 0 }, { it.episodeNumber ?: 0 }))
-        .groupBy { it.seasonNumber }
+    // remember: this composable re-runs on every download progress tick (downloads) and every
+    // saved playback position (progress), and neither changes the grouping.
+    val bySeason = remember(episodes) {
+        episodes
+            .sortedWith(compareBy({ it.seasonNumber ?: 0 }, { it.episodeNumber ?: 0 }))
+            .groupBy { it.seasonNumber }
+    }
 
     // Collapsed by default ("spoiler"-style) - a season list can run to dozens of episode titles,
     // which for an unwatched show is itself a spoiler (episode titles/synopses give away plot
@@ -1869,6 +1877,8 @@ private fun EpisodeList(
     var expandedSeasons by remember { mutableStateOf(emptySet<Int?>()) }
     var episodeDownloadToRemove by remember { mutableStateOf<MediaItemEntity?>(null) }
     var seasonDownloadsToRemove by remember { mutableStateOf<List<String>?>(null) }
+    // One instance for every row, so it never counts as a changed parameter of EpisodeRow.
+    val requestEpisodeDownloadRemoval = remember { { episode: MediaItemEntity -> episodeDownloadToRemove = episode } }
 
     episodeDownloadToRemove?.let { episode ->
         AlertDialog(
@@ -2014,138 +2024,165 @@ private fun EpisodeList(
             ) {
                 Column {
                 seasonEpisodes.forEach { episode ->
-                    val label = listOfNotNull(
-                        episode.seasonNumber?.let { s -> episode.episodeNumber?.let { e -> "S${s}E$e" } },
-                        episode.title
-                    ).joinToString(" · ")
-                    val episodeSource = remember { MutableInteractionSource() }
-                    val episodeProgress = progress[episode.stableId]
-                    val episodeWatched = episodeProgress?.watched == true
-                    val episodeFraction = episodeProgress
-                        ?.takeIf { !it.watched && it.durationMs > 0 && it.positionMs > 0 }
-                        ?.let { (it.positionMs.toFloat() / it.durationMs).coerceIn(0f, 1f) } ?: 0f
-                    var plotExpanded by rememberSaveable(episode.stableId) { mutableStateOf(false) }
-                    var plotOverflows by remember(episode.stableId) { mutableStateOf(false) }
-                    Row(
+                    EpisodeRow(
+                        episode = episode,
+                        progress = progress[episode.stableId],
+                        downloadStatus = downloads[episode.stableId]?.status,
+                        seriesPlot = seriesPlot,
+                        onPlay = onPlay,
+                        onDownloadEpisode = onDownloadEpisode,
+                        onRequestRemoveDownload = requestEpisodeDownloadRemoval
+                    )
+                }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * One episode of [EpisodeList]. Its own composable, taking only this episode's progress entry and
+ * download status rather than the two whole maps: the list re-runs on every download progress tick
+ * and every saved playback position, and with the rows inlined a 90-episode series re-laid out all
+ * of them each time. Rows whose own inputs did not change are now skipped.
+ */
+@Composable
+private fun EpisodeRow(
+    episode: MediaItemEntity,
+    progress: com.illusion.app.data.local.entity.WatchProgressEntity?,
+    downloadStatus: DownloadStatus?,
+    /** The show's own synopsis - an episode that merely inherits it doesn't repeat it. */
+    seriesPlot: String?,
+    onPlay: (String) -> Unit,
+    onDownloadEpisode: (String) -> Unit,
+    onRequestRemoveDownload: (MediaItemEntity) -> Unit
+) {
+    val label = listOfNotNull(
+        episode.seasonNumber?.let { s -> episode.episodeNumber?.let { e -> "S${s}E$e" } },
+        episode.title
+    ).joinToString(" · ")
+    val episodeSource = remember { MutableInteractionSource() }
+    val episodeWatched = progress?.watched == true
+    val episodeFraction = progress
+        ?.takeIf { !it.watched && it.durationMs > 0 && it.positionMs > 0 }
+        ?.let { (it.positionMs.toFloat() / it.durationMs).coerceIn(0f, 1f) } ?: 0f
+    var plotExpanded by rememberSaveable(episode.stableId) { mutableStateOf(false) }
+    var plotOverflows by remember(episode.stableId) { mutableStateOf(false) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .focusHighlight(episodeSource)
+            .clickable(interactionSource = episodeSource, indication = LocalIndication.current) { onPlay(episode.stableId) }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .width(148.dp)
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            ThumbnailImage(episode.episodeThumbModel, contentDescription = null)
+            // Watched and started episodes were indistinguishable from untouched
+            // ones (user report): a tick for watched, a progress line for started.
+            if (episodeWatched) {
+                Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.45f)))
+                Icon(
+                    Icons.Default.CheckCircle,
+                    contentDescription = stringResource(R.string.details_episode_watched),
+                    tint = Color.White,
+                    modifier = Modifier.align(Alignment.Center).size(28.dp)
+                )
+            } else if (episodeFraction > 0f) {
+                LinearProgressIndicator(
+                    progress = { episodeFraction },
+                    trackColor = Color.Black.copy(alpha = 0.5f),
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp)
+                )
+            }
+        }
+        Column(modifier = Modifier.padding(start = 12.dp).weight(1f)) {
+            // The premiere date used to sit in the same row as the title, taking
+            // enough width that a title like "Мой первый день" wrapped one word per
+            // line. It's supporting information - it belongs on the meta line below
+            // together with the runtime, not competing with the title for width.
+            Text(
+                label.ifBlank { episode.title },
+                color = if (episodeWatched) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            val episodeMeta = listOfNotNull(
+                episode.premiered?.takeIf { it.isNotBlank() }?.let { formatPremieredDate(it) },
+                formatRuntime(episode.runtimeMinutes)
+            ).joinToString(" · ")
+            if (episodeMeta.isNotEmpty()) {
+                Text(
+                    episodeMeta,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
+            // Episodes without their own <plot> inherit the show's, so every row
+            // repeated the synopsis already shown at the top of this screen -
+            // skipped entirely in that case. What's left is capped at two lines:
+            // a full synopsis per row made a 33-episode season unreadable. Tapping
+            // the text itself opens the rest - the row's own tap starts playback,
+            // so the cut-off ending could not be read at all (user report).
+            episode.plot
+                ?.takeIf { it.isNotBlank() && it != seriesPlot }
+                ?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = if (plotExpanded) Int.MAX_VALUE else 2,
+                        overflow = TextOverflow.Ellipsis,
+                        onTextLayout = { if (!plotExpanded) plotOverflows = it.hasVisualOverflow },
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .focusHighlight(episodeSource)
-                            .clickable(interactionSource = episodeSource, indication = LocalIndication.current) { onPlay(episode.stableId) }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
+                            .padding(top = 4.dp)
+                            .then(
+                                if (plotOverflows || plotExpanded) Modifier.clickable { plotExpanded = !plotExpanded }
+                                else Modifier
+                            )
+                    )
+                    if (plotOverflows || plotExpanded) {
+                        Text(
+                            stringResource(if (plotExpanded) R.string.details_episode_plot_less else R.string.details_episode_plot_more),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier
-                                .width(148.dp)
-                                .aspectRatio(16f / 9f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                        ) {
-                            ThumbnailImage(episode.episodeThumbModel, contentDescription = null)
-                            // Watched and started episodes were indistinguishable from untouched
-                            // ones (user report): a tick for watched, a progress line for started.
-                            if (episodeWatched) {
-                                Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.45f)))
-                                Icon(
-                                    Icons.Default.CheckCircle,
-                                    contentDescription = stringResource(R.string.details_episode_watched),
-                                    tint = Color.White,
-                                    modifier = Modifier.align(Alignment.Center).size(28.dp)
-                                )
-                            } else if (episodeFraction > 0f) {
-                                LinearProgressIndicator(
-                                    progress = { episodeFraction },
-                                    trackColor = Color.Black.copy(alpha = 0.5f),
-                                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp)
-                                )
-                            }
-                        }
-                        Column(modifier = Modifier.padding(start = 12.dp).weight(1f)) {
-                            // The premiere date used to sit in the same row as the title, taking
-                            // enough width that a title like "Мой первый день" wrapped one word per
-                            // line. It's supporting information - it belongs on the meta line below
-                            // together with the runtime, not competing with the title for width.
-                            Text(
-                                label.ifBlank { episode.title },
-                                color = if (episodeWatched) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            val episodeMeta = listOfNotNull(
-                                episode.premiered?.takeIf { it.isNotBlank() }?.let { formatPremieredDate(it) },
-                                formatRuntime(episode.runtimeMinutes)
-                            ).joinToString(" · ")
-                            if (episodeMeta.isNotEmpty()) {
-                                Text(
-                                    episodeMeta,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 2.dp)
-                                )
-                            }
-                            // Episodes without their own <plot> inherit the show's, so every row
-                            // repeated the synopsis already shown at the top of this screen -
-                            // skipped entirely in that case. What's left is capped at two lines:
-                            // a full synopsis per row made a 33-episode season unreadable. Tapping
-                            // the text itself opens the rest - the row's own tap starts playback,
-                            // so the cut-off ending could not be read at all (user report).
-                            episode.plot
-                                ?.takeIf { it.isNotBlank() && it != seriesPlot }
-                                ?.let {
-                                    Text(
-                                        it,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = if (plotExpanded) Int.MAX_VALUE else 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        onTextLayout = { if (!plotExpanded) plotOverflows = it.hasVisualOverflow },
-                                        modifier = Modifier
-                                            .padding(top = 4.dp)
-                                            .then(
-                                                if (plotOverflows || plotExpanded) Modifier.clickable { plotExpanded = !plotExpanded }
-                                                else Modifier
-                                            )
-                                    )
-                                    if (plotOverflows || plotExpanded) {
-                                        Text(
-                                            stringResource(if (plotExpanded) R.string.details_episode_plot_less else R.string.details_episode_plot_more),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier
-                                                .clickable { plotExpanded = !plotExpanded }
-                                                .padding(vertical = 4.dp)
-                                        )
-                                    }
-                                }
-                        }
-                        when (downloads[episode.stableId]?.status) {
-                            DownloadStatus.COMPLETED -> {
-                                com.illusion.app.ui.common.TvAwareIconButton(
-                                    onClick = { episodeDownloadToRemove = episode },
-                                    modifier = Modifier.padding(start = 4.dp).size(36.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.DownloadDone,
-                                        contentDescription = stringResource(R.string.details_download_remove),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING -> CircularProgressIndicator(
-                                modifier = Modifier.padding(start = 4.dp).size(20.dp),
-                                strokeWidth = 2.dp
-                            )
-                            else -> {
-                                com.illusion.app.ui.common.TvAwareIconButton(
-                                    onClick = { onDownloadEpisode(episode.stableId) },
-                                    modifier = Modifier.padding(start = 4.dp).size(36.dp)
-                                ) {
-                                    Icon(Icons.Default.Download, contentDescription = stringResource(R.string.details_download))
-                                }
-                            }
-                        }
+                                .clickable { plotExpanded = !plotExpanded }
+                                .padding(vertical = 4.dp)
+                        )
                     }
                 }
+        }
+        when (downloadStatus) {
+            DownloadStatus.COMPLETED -> {
+                com.illusion.app.ui.common.TvAwareIconButton(
+                    onClick = { onRequestRemoveDownload(episode) },
+                    modifier = Modifier.padding(start = 4.dp).size(36.dp)
+                ) {
+                    Icon(
+                        Icons.Default.DownloadDone,
+                        contentDescription = stringResource(R.string.details_download_remove),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING -> CircularProgressIndicator(
+                modifier = Modifier.padding(start = 4.dp).size(20.dp),
+                strokeWidth = 2.dp
+            )
+            else -> {
+                com.illusion.app.ui.common.TvAwareIconButton(
+                    onClick = { onDownloadEpisode(episode.stableId) },
+                    modifier = Modifier.padding(start = 4.dp).size(36.dp)
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = stringResource(R.string.details_download))
                 }
             }
         }

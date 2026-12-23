@@ -16,11 +16,14 @@ import com.illusion.app.data.repository.LibraryRepository
 import com.illusion.app.data.repository.WatchProgressRepository
 import com.illusion.app.work.WorkScheduler
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -68,10 +71,24 @@ class DetailsViewModel(
         .map { list -> list.associateBy { it.stableId } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
-    /** Progress of every title by id - the episode list marks watched/started episodes from it, and a
-     *  series' play button picks the episode to continue with (it used to always offer S1E1). */
-    val allProgress: StateFlow<Map<String, WatchProgressEntity>> = watchProgressRepository.observeHistory()
-        .map { list: List<WatchProgressEntity> -> list.associateBy { entry -> entry.mediaItemStableId } }
+    /** Which series this screen shows - known only once the item has loaded (see init); null for a film. */
+    private val progressSeriesId = MutableStateFlow<String?>(null)
+
+    /** Progress of this series' episodes by id - the episode list marks watched/started episodes from it, and a
+     *  series' play button picks the episode to continue with (it used to always offer S1E1).
+     *  Only the episodes of this series, and nothing at all for a film: it used to be the whole
+     *  watch_progress table, re-read and re-mapped on the main thread by every open Details
+     *  screen each time playback saved a position. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val allProgress: StateFlow<Map<String, WatchProgressEntity>> = progressSeriesId
+        .flatMapLatest { seriesId ->
+            if (seriesId == null) {
+                flowOf(emptyMap<String, WatchProgressEntity>())
+            } else {
+                watchProgressRepository.observeSeriesProgress(seriesId)
+                    .map { list: List<WatchProgressEntity> -> list.associateBy { entry -> entry.mediaItemStableId } }
+            }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap<String, WatchProgressEntity>())
 
     val watchProgress: StateFlow<WatchProgressEntity?> = watchProgressRepository.observeProgress(stableId)
@@ -91,6 +108,7 @@ class DetailsViewModel(
             // that first update finally landed, read as the poster's entry animation running
             // smoothly and then visibly hitching partway through as its bounds got recalculated.
             _state.value = DetailsUiState(item = item, isLoading = false)
+            progressSeriesId.value = item.seriesStableId
             val similar = libraryRepository.getSimilar(item)
             // Includes the current item itself now (not filtered out) - per feedback, seeing where
             // this one sits chronologically among the others is the whole point of the row.

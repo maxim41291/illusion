@@ -7,8 +7,11 @@ import com.illusion.app.domain.model.Category
 import com.illusion.app.domain.model.SortOrder
 import com.illusion.app.domain.model.canonicalGenre
 import com.illusion.app.domain.model.genreSynonyms
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 
 class LibraryRepository(private val dao: MediaItemDao) {
 
@@ -49,22 +52,34 @@ class LibraryRepository(private val dao: MediaItemDao) {
 
     /** How many seasons/episodes each series representative stands for, keyed by that representative's stableId - a series card's most useful caption, and only computable while the un-collapsed episode list is still at hand. */
     fun observeSeriesCountsByCategory(category: Category, sort: SortOrder, ascending: Boolean): Flow<Map<String, SeriesCounts>> =
-        observeByCategory(category, sort, ascending).map { items ->
-            items
-                .filter { it.seriesStableId != null }
-                .groupBy { it.seriesStableId }
-                .values
-                .mapNotNull { group ->
-                    val representative = group.minWith(compareBy({ it.seasonNumber ?: Int.MAX_VALUE }, { it.episodeNumber ?: Int.MAX_VALUE }))
-                    representative.stableId to SeriesCounts(
-                        seasons = group.mapNotNull { it.seasonNumber }.distinct().size,
-                        episodes = group.size
-                    )
-                }
-                .toMap()
-        }
+        observeByCategory(category, sort, ascending).map { countSeries(it) }
 
-    /** Collapses every episode of a series down to a single representative row (its earliest season/episode, title swapped for the show's own name) - shared by [observeSeriesGroupedByCategory] and [getRandom]. Standalone (non-series) items pass through untouched. */
+    /**
+     * [observeSeriesGroupedByCategory] and [observeSeriesCountsByCategory] from ONE query: the
+     * library's series tabs used to subscribe to both, so the same every-episode-of-the-category
+     * query ran (and was decoded) twice, and both groupings ran on the main thread. The grouping
+     * now runs on Default.
+     */
+    fun observeSeriesGroupedWithCounts(category: Category, sort: SortOrder, ascending: Boolean): Flow<Pair<List<MediaItemEntity>, Map<String, SeriesCounts>>> =
+        observeByCategory(category, sort, ascending)
+            .map { items -> collapseSeriesToRepresentatives(items) to countSeries(items) }
+            .flowOn(Dispatchers.Default)
+
+    private fun countSeries(items: List<MediaItemEntity>): Map<String, SeriesCounts> =
+        items
+            .filter { it.seriesStableId != null }
+            .groupBy { it.seriesStableId }
+            .values
+            .mapNotNull { group ->
+                val representative = group.minWith(compareBy({ it.seasonNumber ?: Int.MAX_VALUE }, { it.episodeNumber ?: Int.MAX_VALUE }))
+                representative.stableId to SeriesCounts(
+                    seasons = group.mapNotNull { it.seasonNumber }.distinct().size,
+                    episodes = group.size
+                )
+            }
+            .toMap()
+
+    /** Collapses every episode of a series down to a single representative row (its earliest season/episode, title swapped for the show's own name) - [getRandom] applies the same rule to a narrow projection. Standalone (non-series) items pass through untouched. */
     private fun collapseSeriesToRepresentatives(items: List<MediaItemEntity>): List<MediaItemEntity> {
         val (episodes, standalone) = items.partition { it.seriesStableId != null }
         val representatives = episodes
@@ -82,9 +97,25 @@ class LibraryRepository(private val dao: MediaItemDao) {
         dao.observeRecentlyAdded(limit)
 
     /** Random pick for the Home screen's "Случайная подборка" row - one card per series (its earliest episode, retitled to the show's name), not one per individual episode, same collapsing as the library grids. */
-    suspend fun getRandom(limit: Int = 20): List<MediaItemEntity> =
+    suspend fun getRandom(limit: Int = 20): List<MediaItemEntity> = withContext(Dispatchers.Default) {
+        // Choosing happens on a narrow projection and only the chosen rows are read whole: this
+        // used to load and JSON-decode the entire library as full entities (on the caller's main
+        // thread) to show 20 cards. Same rules as collapseSeriesToRepresentatives, in the same
+        // order: a series is its earliest episode, and it is that episode's poster that counts.
+        val (episodes, standalone) = dao.getRandomPickCandidates().partition { it.seriesStableId != null }
+        val representatives = episodes
+            .groupBy { it.seriesStableId }
+            .values
+            .map { group -> group.minWith(compareBy({ it.seasonNumber ?: Int.MAX_VALUE }, { it.episodeNumber ?: Int.MAX_VALUE })) }
         // Без постера карточка в подборке - серая заглушка («Деревня дураков (Коллекция)»): случайный ряд не место для неё.
-        collapseSeriesToRepresentatives(dao.getAll()).filter { it.posterPath != null }.shuffled().take(limit)
+        val pickedIds = (standalone + representatives).filter { it.hasPoster }.shuffled().take(limit).map { it.stableId }
+        if (pickedIds.isEmpty()) return@withContext emptyList()
+        val byId = dao.getByIds(pickedIds).associateBy { it.stableId }
+        pickedIds.mapNotNull { byId[it] }.map { item ->
+            val seriesTitle = item.seriesStableId?.substringAfterLast('\\')
+            if (seriesTitle != null) item.copy(title = seriesTitle) else item
+        }
+    }
 
     fun observeEpisodes(seriesStableId: String): Flow<List<MediaItemEntity>> =
         dao.observeEpisodes(seriesStableId)

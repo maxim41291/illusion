@@ -57,7 +57,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -71,8 +73,17 @@ data class TrackOption(
     val isSelected: Boolean
 )
 
+/**
+ * The pre-cut scrub-preview sprite, kept as the ONE decoded sheet it is stored as - PlayerScreen
+ * draws the cell it needs straight out of it. It used to be sliced into a separate bitmap per
+ * frame (a hundred of them, on top of the sheet they were cut from while loading).
+ */
 data class ThumbnailFrames(
-    val frames: List<ImageBitmap>,
+    val sheet: ImageBitmap,
+    val columns: Int,
+    val frameWidth: Int,
+    val frameHeight: Int,
+    val frameCount: Int,
     val intervalMs: Long
 )
 
@@ -200,10 +211,17 @@ class PlayerViewModel(
             }
         )
         .setLoadControl(
-            buildAdaptiveLoadControl(appContext, settingsRepository.playerBufferSizeSnapshot)
+            buildAdaptiveLoadControl(
+                appContext,
+                settingsRepository.playerBufferSizeSnapshot,
+                capBufferBytes = constrainedDevice
+            )
         )
         .build()
-        .apply { setWakeMode(C.WAKE_MODE_NETWORK) }
+        .apply {
+            setWakeMode(C.WAKE_MODE_NETWORK)
+            bufferCappedForCurrentPlayer = constrainedDevice
+        }
 
     /**
      * Decoder mode the CURRENT [player] instance was built with. Read by [createPlayer], so it has
@@ -214,6 +232,35 @@ class PlayerViewModel(
      */
     private var decoderModeForCurrentPlayer: com.illusion.app.domain.model.DecoderMode =
         settingsRepository.decoderModeSnapshot
+
+    /**
+     * True where a second full-resolution decoder and a big buffer are a risk: TV mode (the target
+     * box has 2 GB of RAM and one hardware decoder worth trusting) or the economical performance
+     * profile / a low-end device. There the live scrub preview (see [previewScrubTo]) is off - the
+     * pre-cut sprite stands in for it - and the main player's buffer gets a byte cap (see
+     * [buildAdaptiveLoadControl]). Declared above [_player] for the same reason as
+     * [decoderModeForCurrentPlayer]: [createPlayer] reads it. Starts as the device guess alone,
+     * because the settings can't be read synchronously here; [constrainedDeviceFlow] corrects it
+     * (collected below, and read once in [playItem] before the first file is opened).
+     */
+    @Volatile
+    private var constrainedDevice: Boolean =
+        com.illusion.app.data.settings.DevicePerformance.isLowEndDevice(appContext)
+
+    /** Whether the CURRENT [player] was built with the byte cap - set by [createPlayer] itself. */
+    private var bufferCappedForCurrentPlayer = false
+
+    private val constrainedDeviceFlow: Flow<Boolean> = kotlinx.coroutines.flow.combine(
+        settingsRepository.uiMode,
+        settingsRepository.performanceMode
+    ) { uiMode, perfMode ->
+        uiMode == com.illusion.app.domain.model.UiMode.TV || when (perfMode) {
+            com.illusion.app.domain.model.PerformanceMode.MAXIMUM -> false
+            com.illusion.app.domain.model.PerformanceMode.ECONOMICAL -> true
+            com.illusion.app.domain.model.PerformanceMode.AUTO ->
+                com.illusion.app.data.settings.DevicePerformance.isLowEndDevice(appContext)
+        }
+    }
 
     /** Name of the decoder MediaCodec actually instantiated for the current video/audio track, for the diagnostic overlay - null until the renderer reports one. */
     private var videoDecoderName: String? = null
@@ -664,8 +711,25 @@ class PlayerViewModel(
      * player) and [reloadPlayer] (same item, same [player] instance identity swapped out under it). */
     private suspend fun playItem(item: MediaItemEntity, startPositionMs: Long, autoPlay: Boolean) {
         stallWatchdogJob?.cancel()
+        // A swipe-scrub still in progress would carry scrubbing mode (audio off) into the next
+        // file on this same player instance; the preview player belongs to the previous file.
+        endScrubMode()
+        releasePreviewPlayer()
+        previewPlayerFailed = false
+        if (thumbnailsRequestedForId != item.stableId) {
+            thumbnailLoadJob?.cancel()
+            thumbnailsRequestedForId = null
+        }
+        // Read here rather than trusted from the collector: this is the first point that can
+        // suspend, and it runs before the first file is opened.
+        val constrained = constrainedDeviceFlow.first()
+        constrainedDevice = constrained
         val needsCuesWorkaround = item.stableId in settingsRepository.cuesSeekWorkaroundStableIds.first()
-        if (needsCuesWorkaround != cuesSeekDisabledForCurrentPlayer) {
+        // The buffer byte cap is fixed at player construction just like the Cues flag, and the
+        // very first player is built before the settings can be read (see constrainedDevice) -
+        // e.g. TV mode on a box with more RAM than the low-end threshold. Nothing is loaded into
+        // the player yet at that point, so swapping it costs nothing.
+        if (needsCuesWorkaround != cuesSeekDisabledForCurrentPlayer || constrained != bufferCappedForCurrentPlayer) {
             val old = player
             old.release()
             val fresh = createPlayer(disableCuesSeek = needsCuesWorkaround)
@@ -727,6 +791,12 @@ class PlayerViewModel(
         // Next episode / Cues retry on the same player: detach it from a Surface FFmpeg drew into
         // until PlayerScreen's replacement SurfaceView attaches (see videoSurfaceGeneration).
         if (retireCpuRenderedSurface()) player.clearVideoSurface()
+        // Again, not only at the top: everything between there and here suspends (settings,
+        // database), and a drag started in that gap would have built a preview player on the
+        // PREVIOUS file while currentItem already names this one - it then kept showing the old
+        // film's frames for as long as it lingered.
+        endScrubMode()
+        releasePreviewPlayer()
         player.setMediaItem(mediaItem, startPositionMs)
         player.prepare()
         player.playWhenReady = autoPlay
@@ -774,12 +844,20 @@ class PlayerViewModel(
                 outroMarkedStartMs = item.outroStartMs,
                 postCreditsScenes = parsePostCreditsScenes(item.postCreditsScenesMs, item.postCreditsStartMs),
                 sleepTimerRemainingMs = it.sleepTimerRemainingMs,
-                readyForInternalPlayback = it.readyForInternalPlayback
+                readyForInternalPlayback = it.readyForInternalPlayback,
+                // A reload of the same file (sharpen, decoder mode, stall recovery) keeps the sheet
+                // it already loaded - it is only ever loaded once per item (see
+                // ensureThumbnailFramesRequested). Another item drops it with the rest of the state.
+                thumbnailFrames = it.thumbnailFrames.takeIf { thumbnailsRequestedForId == item.stableId }
             )
         }
 
         checkNextEpisode(item)
-        viewModelScope.launch { loadThumbnailFrames(item) }
+        // The sprite is only the stand-in where the live preview is off (see constrainedDevice), so
+        // only there is one asked for - it gets generated after playback ends and is there for the
+        // next viewing. With the live preview no sprite is generated, and none is loaded up front:
+        // loading waits for the first drag of the seek bar (previewScrubTo).
+        if (constrained) generateThumbnailIfMissing(item)
     }
 
     /**
@@ -871,6 +949,10 @@ class PlayerViewModel(
         val trailerItem = currentTrailerItem
         if (item != null && !cast.state.value.isCasting) persistProgress(position, duration)
 
+        // scrubPlayer would otherwise keep pointing at the instance released below, and the preview
+        // player was built for this one's decoder mode / Cues flag.
+        endScrubMode()
+        releasePreviewPlayer()
         old.release()
         // Preserves whichever mode (normal / Cues-seek-disabled) the player was already in -
         // reloadPlayer() exists for the sharpen-effects pipeline, unrelated to Cues workaround
@@ -925,6 +1007,13 @@ class PlayerViewModel(
 
     private fun playTrailerItem(item: MediaItemEntity, startPositionMs: Long, autoPlay: Boolean) {
         val path = item.trailerPath ?: return
+        // Same as in playItem: nothing from the previous file may outlive it. A trailer has no
+        // sprite of its own, and the state rebuilt below drops the main item's.
+        endScrubMode()
+        releasePreviewPlayer()
+        previewPlayerFailed = false
+        thumbnailLoadJob?.cancel()
+        thumbnailsRequestedForId = null
         val uri = SmbMediaUri.build(item.sourceId, path, item.trailerSizeBytes ?: -1L)
         val mediaItem = MediaItem.Builder()
             .setUri(uri)
@@ -1013,29 +1102,54 @@ class PlayerViewModel(
      * [viewModelScope], so it survives this screen closing) - it'll actually generate once
      * PlaybackActivity.isActive goes back to false, i.e. once nothing is playing. This session's
      * own scrub bar simply has no preview thumbnails; the next time this item is opened, it will.
+     *
+     * Since the live preview (see [previewScrubTo]) the sprite is only its stand-in, so this no
+     * longer runs when a file is opened: [ensureThumbnailFramesRequested] calls it on the first
+     * seek-bar drag that the live preview can't serve, once per item.
      */
     private suspend fun loadThumbnailFrames(item: MediaItemEntity) {
         val stableId = item.stableId
         val frames = withContext(Dispatchers.IO) {
             val sprite = thumbnailRepository.getForItem(stableId) ?: run {
-                generateThumbnailIfMissing(item)
+                // Only where the sprite is the preview this device actually uses - while casting
+                // from a phone an existing sprite is shown, but none is made for the occasion.
+                if (constrainedDevice) generateThumbnailIfMissing(item)
+                return@withContext null
+            }
+            if (sprite.columns <= 0 || sprite.frameWidth <= 0 || sprite.frameHeight <= 0 || sprite.frameCount <= 0) {
                 return@withContext null
             }
             val sheet = BitmapFactory.decodeFile(sprite.filePath) ?: return@withContext null
-            val sliced = (0 until sprite.frameCount).mapNotNull { index ->
-                val col = index % sprite.columns
-                val row = index / sprite.columns
-                val x = col * sprite.frameWidth
-                val y = row * sprite.frameHeight
-                if (x + sprite.frameWidth > sheet.width || y + sprite.frameHeight > sheet.height) return@mapNotNull null
-                Bitmap.createBitmap(sheet, x, y, sprite.frameWidth, sprite.frameHeight).asImageBitmap()
-            }
-            sheet.recycle()
-            sliced.takeIf { it.isNotEmpty() }?.let { ThumbnailFrames(it, sprite.intervalMs) }
+            ThumbnailFrames(
+                sheet = sheet.asImageBitmap(),
+                columns = sprite.columns,
+                frameWidth = sprite.frameWidth,
+                frameHeight = sprite.frameHeight,
+                frameCount = sprite.frameCount,
+                intervalMs = sprite.intervalMs
+            )
         }
         if (frames != null && currentItem?.stableId == stableId) {
             _state.update { it.copy(thumbnailFrames = frames) }
         }
+    }
+
+    /** Item whose sprite has been asked for (found or not) - see [ensureThumbnailFramesRequested]. */
+    private var thumbnailsRequestedForId: String? = null
+    private var thumbnailLoadJob: Job? = null
+
+    /**
+     * Loads the sprite sheet the first time it is actually needed for the current item, and only
+     * then: a phone with the live preview never decodes it at all (it is ~23 MB of pixels). The
+     * old sheet of a previous item is not recycled by hand - a frame still being drawn could be
+     * using it - it just loses its last reference when [playItem] rebuilds the state.
+     */
+    private fun ensureThumbnailFramesRequested() {
+        val item = currentItem ?: return
+        if (thumbnailsRequestedForId == item.stableId) return
+        thumbnailsRequestedForId = item.stableId
+        thumbnailLoadJob?.cancel()
+        thumbnailLoadJob = viewModelScope.launch { loadThumbnailFrames(item) }
     }
 
     private suspend fun checkNextEpisode(item: MediaItemEntity) {
@@ -1126,8 +1240,17 @@ class PlayerViewModel(
     private var previewSeekJob: Job? = null
     private var previewReleaseJob: Job? = null
 
+    /** The preview player failed on this file - not rebuilt on every drag event, the sprite or the bare time label stands in until the file changes or reloads. */
+    private var previewPlayerFailed = false
+
     fun previewScrubTo(positionMs: Long) {
-        if (cast.state.value.isCasting) return
+        // No second decoder on a constrained device (see constrainedDevice), none while casting
+        // (the local player is idle, the picture is on the TV). The sprite sheet is the preview
+        // there, loaded on this first drag rather than when the file is opened.
+        if (cast.state.value.isCasting || constrainedDevice || previewPlayerFailed) {
+            ensureThumbnailFramesRequested()
+            return
+        }
         val mediaItem = player.currentMediaItem ?: return
         previewReleaseJob?.cancel()
         val itemId = currentItem?.stableId
@@ -1160,6 +1283,17 @@ class PlayerViewModel(
                     setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
                     isScrubbingModeEnabled = true
                     playWhenReady = false
+                    // A preview that can't decode (no second decoder instance to be had, a read
+                    // error) must not sit there holding its decoder and SMB connection.
+                    addListener(object : Player.Listener {
+                        override fun onPlayerError(error: PlaybackException) {
+                            android.util.Log.w("PlayerViewModel", "Preview player error", error)
+                            if (_previewPlayer.value === this@apply) {
+                                previewPlayerFailed = true
+                                releasePreviewPlayer()
+                            }
+                        }
+                    })
                     setMediaItem(
                         mediaItem.buildUpon().setSubtitleConfigurations(emptyList()).build(),
                         positionMs.coerceAtLeast(0)
@@ -1181,9 +1315,15 @@ class PlayerViewModel(
         }
     }
 
-    /** Drag over: the preview player lingers for the next drag, then gives its decoder back. */
+    /**
+     * Drag over: the preview player lingers for the next drag, then gives its decoder back.
+     * Called for every way the preview can leave the screen, not only the slider's own "finished"
+     * callback - that one never arrives when the controls auto-hide or PiP starts with the finger
+     * still on the bar, and the player then lived (decoder, SMB connection) until the screen
+     * closed. So it may be called repeatedly: a countdown already running is left alone.
+     */
     fun previewScrubEnd() {
-        previewReleaseJob?.cancel()
+        if (_previewPlayer.value == null || previewReleaseJob?.isActive == true) return
         previewReleaseJob = viewModelScope.launch {
             delay(PREVIEW_PLAYER_LINGER_MS)
             releasePreviewPlayer()
@@ -1199,8 +1339,14 @@ class PlayerViewModel(
         previewForItemId = null
     }
 
-    /** Finger lifted: back to ordinary playback, landing exactly on [positionMs]. */
-    fun scrubEnd(positionMs: Long) {
+    /**
+     * Takes the main player out of scrubbing mode (which has its audio switched off) without
+     * seeking anywhere. Every way out of the swipe gesture has to end here, not only a finished
+     * drag: the gesture layer leaving the screen (lock, PiP), the file changing, the player being
+     * rebuilt or a cast starting mid-swipe all used to leave either this player muted or
+     * [scrubPlayer] pointing at a released instance.
+     */
+    private fun endScrubMode() {
         scrubJob?.cancel()
         scrubJob = null
         scrubTargetMs = null
@@ -1209,6 +1355,34 @@ class PlayerViewModel(
             scrubSavedSeekParameters?.let(p::setSeekParameters)
         }
         scrubPlayer = null
+    }
+
+    /** The swipe was torn down without its drag-end/cancel callback - see [endScrubMode]. Stays where the last scrub step put it. */
+    fun scrubCancel() = endScrubMode()
+
+    // A second init block, placed after the scrub/preview fields on purpose: viewModelScope runs a
+    // collector inline up to its first suspension, and these touch properties that the first init
+    // block (declared above them) would still see uninitialised.
+    init {
+        viewModelScope.launch {
+            constrainedDeviceFlow.collect { constrained ->
+                constrainedDevice = constrained
+                if (constrained) releasePreviewPlayer()
+            }
+        }
+        viewModelScope.launch {
+            cast.state.map { it.isCasting }.distinctUntilChanged().collect { casting ->
+                if (casting) {
+                    releasePreviewPlayer()
+                    endScrubMode()
+                }
+            }
+        }
+    }
+
+    /** Finger lifted: back to ordinary playback, landing exactly on [positionMs]. */
+    fun scrubEnd(positionMs: Long) {
+        endScrubMode()
         if (cast.state.value.isCasting) { cast.castSeekTo(positionMs); return }
         val duration = player.duration.takeIf { it != C.TIME_UNSET } ?: Long.MAX_VALUE
         player.seekTo(positionMs.coerceIn(0, duration))
@@ -1491,6 +1665,9 @@ class PlayerViewModel(
     }
 
     override fun onCleared() {
+        // GestureLayer's onDispose can still call scrubCancel() after this - it must not find a
+        // scrubPlayer that points at the instance released below.
+        endScrubMode()
         releasePreviewPlayer()
         PlaybackActivity.isActive = false
         val item = currentItem

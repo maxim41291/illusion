@@ -98,7 +98,8 @@ class LocalStreamingServer(
         val response = newFixedLengthResponse(
             if (isPartial) Response.Status.PARTIAL_CONTENT else Response.Status.OK,
             mimeType,
-            SmbStreamingInputStream(raf, start) { onStreamClosed?.invoke() },
+            // Unknown length (no size registered): no bound on the read-ahead, the file's own end stops it.
+            SmbStreamingInputStream(raf, start, if (totalLength > 0) contentLength else Long.MAX_VALUE) { onStreamClosed?.invoke() },
             contentLength
         )
         response.addHeader("Accept-Ranges", "bytes")
@@ -114,18 +115,29 @@ class LocalStreamingServer(
 }
 
 /** Sequential [InputStream] view over an [SmbRandomAccessFile], starting at [startPosition] -
- * NanoHTTPD reads this like any other stream, translating each `read()` into a positional SMB
- * read at the current offset. [onClosed] fires exactly once, whenever NanoHTTPD is actually done
- * with the response (full read, client disconnect, or a seek that abandons this stream for a new
- * ranged request). */
+ * NanoHTTPD reads this like any other stream. [onClosed] fires exactly once, whenever NanoHTTPD is
+ * actually done with the response (full read, client disconnect, or a seek that abandons this
+ * stream for a new ranged request).
+ *
+ * Reads ahead in [READ_AHEAD_BYTES] chunks, same as [SmbDataSource] and for the same reason:
+ * NanoHTTPD asks for 16 KiB at a time, and one SMB READ per request caps throughput by round
+ * trips, not by the link - that is what a TV or an external player was getting from this bridge.
+ * [bytesToServe] is how much of the file this response covers; the read-ahead never goes past it,
+ * so a player probing a few bytes with a small Range doesn't cost a megabyte from the NAS. */
 private class SmbStreamingInputStream(
     private val raf: SmbRandomAccessFile,
     startPosition: Long,
+    bytesToServe: Long,
     private val onClosed: () -> Unit
 ) : InputStream() {
+    /** File position the next read-ahead chunk is filled from. */
     private var position = startPosition
+    private var remaining = bytesToServe
     private var closed = false
     private val single = ByteArray(1)
+    private var readAhead = ByteArray(0)
+    private var readAheadLength = 0
+    private var readAheadOffset = 0
 
     override fun read(): Int {
         val read = read(single, 0, 1)
@@ -133,9 +145,24 @@ private class SmbStreamingInputStream(
     }
 
     override fun read(b: ByteArray, off: Int, len: Int): Int {
-        val read = raf.read(b, position, off, len)
-        if (read > 0) position += read
-        return read
+        if (len == 0) return 0
+        if (readAheadOffset == readAheadLength) {
+            if (remaining <= 0) return -1
+            val chunk = minOf(READ_AHEAD_BYTES.toLong(), remaining).toInt()
+            if (readAhead.size < chunk) readAhead = ByteArray(chunk)
+            // smbj returns at most the negotiated read size per call - a short read just means
+            // the next fill comes sooner.
+            val read = raf.read(readAhead, position, 0, chunk)
+            if (read <= 0) return -1
+            position += read
+            remaining -= read
+            readAheadLength = read
+            readAheadOffset = 0
+        }
+        val count = minOf(len, readAheadLength - readAheadOffset)
+        System.arraycopy(readAhead, readAheadOffset, b, off, count)
+        readAheadOffset += count
+        return count
     }
 
     override fun close() {
@@ -143,6 +170,10 @@ private class SmbStreamingInputStream(
         closed = true
         runCatching { raf.close() }
         onClosed()
+    }
+
+    private companion object {
+        const val READ_AHEAD_BYTES = 1 shl 20
     }
 }
 

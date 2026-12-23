@@ -115,11 +115,23 @@ class LibraryScanner(
 
     private suspend fun sourceHasNewContent(source: SmbSourceEntity): Boolean {
         val info = sourceRepository.connectionInfo(source) ?: return false
-        val existingPaths = libraryRepository.getBySource(source.id).map { it.filePath }.toSet()
+        val existing = libraryRepository.getBySource(source.id)
+        val existingPaths = existing.mapTo(HashSet()) { it.filePath }
+        // A path alone gave a banner the rescan then answered with "0 new" (user report, the first
+        // time this check ever ran to completion): a second copy of an already indexed file has the
+        // same stableId, so the scan keeps ONE row and the other path stays "unknown" forever; a
+        // file with size 0 is never indexed either. A file counts as new only if nothing indexed
+        // has its byte size too - two different videos of exactly the same size don't happen.
+        val existingSizes = existing.mapTo(HashSet()) { it.sizeBytes }
         return withConnectionPool(info) { pool ->
             val discovered = AtomicInteger(0)
             val allFiles = walkConcurrent(pool, source.rootPath, discovered) {}
-            allFiles.any { it.isVideo && !it.isTrailer && it.path !in existingPaths }
+            val fresh = allFiles.firstOrNull {
+                it.isVideo && !it.isTrailer && it.sizeBytes > 0 &&
+                    it.path !in existingPaths && it.sizeBytes !in existingSizes
+            }
+            if (fresh != null) android.util.Log.i("LibraryScanner", "${source.displayName}: new content, e.g. ${fresh.path}")
+            fresh != null
         }
     }
 
@@ -154,6 +166,14 @@ class LibraryScanner(
             val trailerFiles = allFiles.filter { it.isTrailer }
             val subtitleFiles = allFiles.filter { it.isSubtitle }
             val imageFiles = allFiles.filter { it.isImage }
+            // Grouped by parent folder once per scan: every matcher below only ever looks inside
+            // one or two specific folders, and filtering the whole source's list for each video
+            // made a 3000-video share do millions of string comparisons before the first SMB read.
+            // groupBy keeps each folder's files in listing order, so "first match" picks the same
+            // file it did when the flat list was walked.
+            val trailersByFolder = trailerFiles.groupBy { it.parentFolder }
+            val subtitlesByFolder = subtitleFiles.groupBy { it.parentFolder }
+            val imagesByFolder = imageFiles.groupBy { it.parentFolder }
 
             // Every file this walk saw, keyed by path - lets per-video .nfo existence be read back
             // from the listing already in memory instead of a second SMB round trip to ask again.
@@ -181,7 +201,7 @@ class LibraryScanner(
                 videoFiles.map { file ->
                     async {
                         val built = withConnection(pool) { connection ->
-                            toMediaItem(source, connection, file, subtitleFiles, imageFiles, trailerFiles, filesByPath, existingByPath, showNfoCache, force)
+                            toMediaItem(source, connection, file, subtitlesByFolder, imagesByFolder, trailersByFolder, filesByPath, existingByPath, showNfoCache, force)
                         }
                         // What the app itself wrote to the row - intro/credits/scene markers, the
                         // date it first appeared - isn't in the file or its .nfo, so a rebuilt row
@@ -207,16 +227,27 @@ class LibraryScanner(
                         // item as it completes means everything already processed survives an
                         // interruption, and a retry's own "unchanged since last scan" fast path
                         // (see toMediaItem) then skips straight past it instead of re-parsing.
-                        libraryRepository.upsertAll(listOf(item))
-                        onProgress(
-                            ScanProgress(
-                                sourceIndex = sourceIndex,
-                                sourceCount = sourceCount,
-                                currentSourceName = source.displayName,
-                                filesScanned = indexed.incrementAndGet(),
-                                filesTotal = videoFiles.size
+                        //
+                        // A row that came out identical to what is already stored isn't written at
+                        // all: on an ordinary rescan that is nearly every file (the fast path hands
+                        // back the previous row), and each write is its own REPLACE transaction
+                        // that also wakes every screen observing the table. New and changed rows
+                        // are still committed one by one, so resuming works as described above.
+                        if (item != before) libraryRepository.upsertAll(listOf(item))
+                        // Throttled like discovery above - each report is a WorkManager DB write.
+                        // The last file always reports, so the screen ends on the full count.
+                        val count = indexed.incrementAndGet()
+                        if (count % FILE_DISCOVERY_PROGRESS_STEP == 0 || count == videoFiles.size) {
+                            onProgress(
+                                ScanProgress(
+                                    sourceIndex = sourceIndex,
+                                    sourceCount = sourceCount,
+                                    currentSourceName = source.displayName,
+                                    filesScanned = count,
+                                    filesTotal = videoFiles.size
+                                )
                             )
-                        )
+                        }
                         item
                     }
                 }.awaitAll()
@@ -413,9 +444,9 @@ class LibraryScanner(
         source: SmbSourceEntity,
         connection: SmbConnection,
         file: SmbFileRef,
-        subtitleFiles: List<SmbFileRef>,
-        imageFiles: List<SmbFileRef>,
-        trailerFiles: List<SmbFileRef>,
+        subtitlesByFolder: Map<String, List<SmbFileRef>>,
+        imagesByFolder: Map<String, List<SmbFileRef>>,
+        trailersByFolder: Map<String, List<SmbFileRef>>,
         filesByPath: Map<String, SmbFileRef>,
         existingByPath: Map<String, MediaItemEntity>,
         showNfoCache: ConcurrentHashMap<String, NfoMetadata?>,
@@ -426,8 +457,7 @@ class LibraryScanner(
         val nfoRef = filesByPath[nfoPath]
         val baseName = file.name.substringBeforeLast('.')
         val videoFolder = file.path.substringBeforeLast('\\')
-        val subtitlePaths = subtitleFiles
-            .filter { it.path.substringBeforeLast('\\') == videoFolder }
+        val subtitlePaths = subtitlesByFolder[videoFolder].orEmpty()
             .filter { it.name.startsWith("$baseName.") }
             .map { it.path }
         val categoryMatch = categorize(file.path)
@@ -445,24 +475,21 @@ class LibraryScanner(
         // fast path below can compute them without touching the .nfo at all - it falls back to
         // whatever was resolved last scan (including a metadata-URL fallback) when no local file is
         // found, which is exactly equivalent to recomputing it since the .nfo hasn't changed either.
-        val localPosterPath = findImage(imageFiles, imageSearchFolders, baseName, POSTER_NAMES)?.path
-        val localFanartPath = findImage(imageFiles, imageSearchFolders, baseName, FANART_NAMES)?.path
+        val localPosterPath = findImage(imagesByFolder, imageSearchFolders, baseName, POSTER_NAMES)?.path
+        val localFanartPath = findImage(imagesByFolder, imageSearchFolders, baseName, FANART_NAMES)?.path
         // Per-episode screenshot - Kodi/tinyMediaManager write these as "<video name>-thumb.jpg"
         // next to the video, distinct from the show's own poster.jpg at the show root (which
         // `posterPath` above already resolves to for every episode, since findImage checks
         // showFolder too - that's the right thing for the show-grouped library card, but wrong for
         // an individual episode row wanting its own screenshot). Only meaningful for episodes.
         val localEpisodeThumbPath = if (seriesStableId != null) {
-            imageFiles
-                .firstOrNull {
-                    it.path.substringBeforeLast('\\') == videoFolder &&
-                        it.baseName.equals("$baseName-thumb", ignoreCase = true)
-                }
+            imagesByFolder[videoFolder].orEmpty()
+                .firstOrNull { it.baseName.equals("$baseName-thumb", ignoreCase = true) }
                 ?.path
         } else {
             null
         }
-        fun trailerFor(season: Int?) = resolveTrailer(trailerFiles, videoFolder, showFolder, baseName, season)
+        fun trailerFor(season: Int?) = resolveTrailer(trailersByFolder, videoFolder, showFolder, baseName, season)
 
         // Fields that only ever come from an SMB read of the video itself (content-hash stableId)
         // or its .nfo (everything metadata-shaped) never need re-deriving when neither has changed
@@ -636,6 +663,9 @@ class LibraryScanner(
             return if (showFolderIndex < segments.size - 1) segments.take(showFolderIndex + 1).joinToString("\\") else null
         }
 
+        /** The folder a file sits in - the key the per-scan "files by folder" maps are grouped by, and the same expression every matcher used to compare against a video's folder. */
+        private val SmbFileRef.parentFolder: String get() = path.substringBeforeLast('\\')
+
         private fun isNumberedSuffix(rest: String) = rest.all { it.isDigit() || it == '-' || it == '_' }
 
         /**
@@ -644,7 +674,11 @@ class LibraryScanner(
          * "fanart1.jpg"/"fanart-02.jpg" - picking the first alphabetically when several exist, so
          * the choice is at least deterministic across rescans. [folders] are tried in order.
          */
-        fun findImage(imageFiles: List<SmbFileRef>, folders: List<String>, baseName: String, names: Set<String>): SmbFileRef? {
+        fun findImage(imageFiles: List<SmbFileRef>, folders: List<String>, baseName: String, names: Set<String>): SmbFileRef? =
+            findImage(imageFiles.groupBy { it.parentFolder }, folders, baseName, names)
+
+        /** Same rules over images already grouped by folder - what a scan uses, so it groups once rather than per video. */
+        fun findImage(imagesByFolder: Map<String, List<SmbFileRef>>, folders: List<String>, baseName: String, names: Set<String>): SmbFileRef? {
             fun matches(ref: SmbFileRef): Boolean {
                 val refBase = ref.baseName.lowercase()
                 if (refBase in names) return true
@@ -654,8 +688,8 @@ class LibraryScanner(
                 }
             }
             return folders.firstNotNullOfOrNull { folder ->
-                imageFiles
-                    .filter { it.path.substringBeforeLast('\\') == folder && matches(it) }
+                imagesByFolder[folder].orEmpty()
+                    .filter { matches(it) }
                     .minByOrNull { it.name }
             }
         }
@@ -668,6 +702,15 @@ class LibraryScanner(
          */
         fun resolveTrailer(
             trailerFiles: List<SmbFileRef>,
+            videoFolder: String,
+            showFolder: String?,
+            baseName: String,
+            season: Int?
+        ): SmbFileRef? = resolveTrailer(trailerFiles.groupBy { it.parentFolder }, videoFolder, showFolder, baseName, season)
+
+        /** Same rules over trailers already grouped by folder - see the [findImage] overload. */
+        fun resolveTrailer(
+            trailersByFolder: Map<String, List<SmbFileRef>>,
             videoFolder: String,
             showFolder: String?,
             baseName: String,
@@ -692,13 +735,13 @@ class LibraryScanner(
                 return isNumberedSuffix(refBase.substring(markerIndex + 1))
             }
 
-            val inVideoFolder = trailerFiles.filter { it.path.substringBeforeLast('\\') == videoFolder }
+            val inVideoFolder = trailersByFolder[videoFolder].orEmpty()
             inVideoFolder.filter { matchesOwn(it) }.minByOrNull { it.name }?.let { return it }
             val effectiveSeason = season ?: SEASON_EPISODE_PATTERN.find(baseName)?.groupValues?.get(1)?.toIntOrNull()
             if (effectiveSeason != null) {
                 listOfNotNull(videoFolder, showFolder).distinct().firstNotNullOfOrNull { folder ->
-                    trailerFiles
-                        .filter { it.path.substringBeforeLast('\\') == folder && matchesSeason(it, effectiveSeason) }
+                    trailersByFolder[folder].orEmpty()
+                        .filter { matchesSeason(it, effectiveSeason) }
                         .minByOrNull { it.name }
                 }?.let { return it }
             }

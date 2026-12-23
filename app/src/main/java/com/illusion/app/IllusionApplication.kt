@@ -152,7 +152,13 @@ class IllusionApplication : Application(), Configuration.Provider, SingletonImag
     // grids/carousels render instantly). Coil3's DiskCache has no bulk "clear entries matching X"
     // API, only a full clear() - two disk caches was the only way to make the two independently
     // clearable. Same size limit setting applies to both (a per-cache ceiling, not a shared pool).
-    val fanartImageLoader: ImageLoader by lazy { buildImageLoader(this, FANART_CACHE_DIR_NAME) }
+    //
+    // Its memory cache is deliberately small: Coil's default is a share of the heap PER loader,
+    // so two default-sized caches could together hold twice that - on the 2 GB TV box that is
+    // memory the player needs. A screen shows one backdrop at a time, a few of them is plenty.
+    val fanartImageLoader: ImageLoader by lazy {
+        buildImageLoader(this, FANART_CACHE_DIR_NAME, memoryCachePercent = FANART_MEMORY_CACHE_PERCENT)
+    }
 
     /**
      * Called by [com.illusion.app.ui.player.PlayerViewModel] when an item is opened without a
@@ -234,8 +240,14 @@ class IllusionApplication : Application(), Configuration.Provider, SingletonImag
         )
     }
 
-    private fun buildImageLoader(context: PlatformContext, cacheDirName: String): ImageLoader =
+    /** [memoryCachePercent] - share of the app's heap for decoded bitmaps; null keeps Coil's own default. */
+    private fun buildImageLoader(context: PlatformContext, cacheDirName: String, memoryCachePercent: Double? = null): ImageLoader =
         ImageLoader.Builder(context)
+            .apply {
+                if (memoryCachePercent != null) {
+                    memoryCache { coil3.memory.MemoryCache.Builder().maxSizePercent(context, memoryCachePercent).build() }
+                }
+            }
             .components {
                 add(SmbImageFetcher.Factory(smbImagePool))
                 add(PosterCachePolicyInterceptor())
@@ -271,5 +283,6 @@ class IllusionApplication : Application(), Configuration.Provider, SingletonImag
         const val POSTER_CACHE_DIR_NAME = "coil3_disk_cache"
         /** Shared with SettingsViewModel, which needs the directory name to measure/clear this cache from Settings > Cache without holding a reference to the ImageLoader itself. */
         const val FANART_CACHE_DIR_NAME = "coil3_disk_cache_fanart"
+        private const val FANART_MEMORY_CACHE_PERCENT = 0.05
     }
 }

@@ -137,6 +137,10 @@ interface MediaItemDao {
     // like "боевик" is resolved to its English equivalent by the caller and passed here too, so it
     // still matches English-tagged items. Null when the query isn't a known genre synonym at all,
     // in which case this OR branch is simply never true for any row.
+    //
+    // LIMIT 200: a one-letter query matched nearly the whole library and materialised every row
+    // of it as a full entity on each keystroke; title matches come first, so the cut only ever
+    // drops the tail of incidental plot/actor matches nobody scrolls to.
     @Query(
         """
         SELECT *, CASE WHEN title LIKE '%' || :query || '%' OR originalTitle LIKE '%' || :query || '%' THEN 0 ELSE 1 END AS rankMatch
@@ -152,6 +156,7 @@ interface MediaItemDao {
            OR (:translatedGenre IS NOT NULL AND genres LIKE '%' || :translatedGenre || '%')
         )
         ORDER BY rankMatch, title
+        LIMIT 200
         """
     )
     fun search(query: String, translatedGenre: String?): Flow<List<MediaItemEntity>>
@@ -212,6 +217,14 @@ interface MediaItemDao {
     @Query("SELECT * FROM media_items WHERE isOrphanedDownload = 0 AND sourceId IN (SELECT id FROM smb_sources WHERE enabled = 1)")
     suspend fun getAll(): List<MediaItemEntity>
 
+    /** What Home's random row needs to choose its cards, for every item [getAll] would return (same filters) - the chosen few are then read whole by [getByIds]. */
+    @Query("SELECT stableId, seriesStableId, seasonNumber, episodeNumber, posterPath IS NOT NULL AS hasPoster FROM media_items WHERE isOrphanedDownload = 0 AND sourceId IN (SELECT id FROM smb_sources WHERE enabled = 1)")
+    suspend fun getRandomPickCandidates(): List<RandomPickCandidate>
+
+    /** Whole rows for a handful of ids, no visibility filter of its own - the caller has already chosen them from a filtered list. At most a few hundred ids per call (SQLite's bound-variable limit). */
+    @Query("SELECT * FROM media_items WHERE stableId IN (:stableIds)")
+    suspend fun getByIds(stableIds: List<String>): List<MediaItemEntity>
+
     /**
      * Narrow projections for callers that need one or two columns of every row. Reading whole
      * MediaItemEntity rows for these meant JSON-decoding a dozen TEXT columns per item across a
@@ -262,6 +275,15 @@ interface MediaItemDao {
 data class SourceItemCount(
     val sourceId: Long,
     val itemCount: Int
+)
+
+/** One library row reduced to what choosing Home's random cards needs - see [MediaItemDao.getRandomPickCandidates]. */
+data class RandomPickCandidate(
+    val stableId: String,
+    val seriesStableId: String?,
+    val seasonNumber: Int?,
+    val episodeNumber: Int?,
+    val hasPoster: Boolean
 )
 
 /** Just the two credit columns - see [MediaItemDao.getAllCredits]. */

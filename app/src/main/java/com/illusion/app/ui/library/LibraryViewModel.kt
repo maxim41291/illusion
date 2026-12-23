@@ -6,6 +6,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.illusion.app.data.local.entity.MediaItemEntity
 import com.illusion.app.data.repository.LibraryRepository
+import com.illusion.app.data.repository.SeriesCounts
 import com.illusion.app.data.settings.SettingsRepository
 import com.illusion.app.domain.model.Category
 import com.illusion.app.domain.model.SortOrder
@@ -13,6 +14,7 @@ import com.illusion.app.domain.model.genreDisplayName
 import com.illusion.app.domain.model.defaultAscending
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,6 +23,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -79,15 +82,26 @@ class LibraryViewModel(
     private val _isLoading = MutableStateFlow(true)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
+    // One upstream for both the cards and their season/episode captions. They used to be two
+    // independent subscriptions to the same every-episode-of-the-category query, each grouping
+    // its own copy on the main thread (see LibraryRepository.observeSeriesGroupedWithCounts).
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val allItems: StateFlow<List<MediaItemEntity>> = combine(_sortOrder, _sortAscending) { sort, ascending -> sort to ascending }
-        .flatMapLatest { (sort, ascending) ->
-            if (isSeriesCategory) {
-                libraryRepository.observeSeriesGroupedByCategory(category, sort, ascending)
-            } else {
-                libraryRepository.observeByCategory(category, sort, ascending)
+    private val itemsWithCounts: SharedFlow<Pair<List<MediaItemEntity>, Map<String, SeriesCounts>>> =
+        combine(_sortOrder, _sortAscending) { sort, ascending -> sort to ascending }
+            .flatMapLatest { (sort, ascending) ->
+                if (isSeriesCategory) {
+                    libraryRepository.observeSeriesGroupedWithCounts(category, sort, ascending)
+                } else {
+                    libraryRepository.observeByCategory(category, sort, ascending)
+                        .map { items -> items to emptyMap<String, SeriesCounts>() }
+                }
             }
-        }
+            .shareIn(viewModelScope, SharingStarted.WhileSubscribed(5000), replay = 1)
+
+    private val allItems: StateFlow<List<MediaItemEntity>> = itemsWithCounts
+        .map { it.first }
+        // Right before the list itself lands, as before the two flows were merged: cleared any
+        // earlier (upstream of shareIn) and the empty state could show for a frame ahead of the cards.
         .onEach { _isLoading.value = false }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -97,17 +111,9 @@ class LibraryViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     /** Season/episode totals per series card - empty for non-series categories. */
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val seriesCounts: StateFlow<Map<String, com.illusion.app.data.repository.SeriesCounts>> =
-        combine(_sortOrder, _sortAscending) { sort, ascending -> sort to ascending }
-            .flatMapLatest { (sort, ascending) ->
-                if (isSeriesCategory) {
-                    libraryRepository.observeSeriesCountsByCategory(category, sort, ascending)
-                } else {
-                    kotlinx.coroutines.flow.flowOf(emptyMap())
-                }
-            }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+    val seriesCounts: StateFlow<Map<String, SeriesCounts>> = itemsWithCounts
+        .map { it.second }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     val items: StateFlow<List<MediaItemEntity>> = combine(allItems, _genreFilter, _yearFilter, _countryFilter) { items, genre, year, country ->
         val filtered = items.filter { item ->

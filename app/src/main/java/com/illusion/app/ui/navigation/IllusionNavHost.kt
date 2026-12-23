@@ -9,11 +9,6 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -51,14 +46,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -186,7 +185,6 @@ fun IllusionNavHost(
             parallax = parallaxEnabled
         )
     }
-    val shimmerTransition = rememberInfiniteTransition(label = "shimmer")
     // Deliberately NOT unwrapped with `by` here - reading .value in this composable's own body
     // would make this whole scope (everything CompositionLocalProvider wraps, all the way down
     // to every screen) re-execute on every animation frame instead of just the leaf shimmer()
@@ -194,15 +192,12 @@ fun IllusionNavHost(
     // times/sec was confirmed with logcat timestamps during a tab switch. Passing the State object
     // through untouched keeps IllusionNavHost's own scope stable; only Modifier.shimmer()'s `.value`
     // read recomposes per frame.
-    val shimmerProgressState = shimmerTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1100, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "shimmerProgress"
-    )
+    //
+    // A plain state written by ShimmerClock (below, inside the provider) rather than a
+    // rememberInfiniteTransition right here: that one asked for a frame callback on every frame
+    // for the whole life of the app - during video playback and in the economical profile too,
+    // where nothing reads the value.
+    val shimmerProgressState = remember { mutableFloatStateOf(0f) }
         // Player is deliberately exempt from the overscan margin below - it's a fullscreen
         // immersive video surface with its own gesture zones/controls math built around actually
         // filling the screen, not general UI chrome. Squeezing it into an 84%-size box broke
@@ -245,6 +240,7 @@ fun IllusionNavHost(
         com.illusion.app.ui.common.LocalTvSafeMarginDp provides tvSafeMarginDp
     ) {
         val navController = rememberNavController()
+        ShimmerClock(navController, economicalMode, shimmerProgressState)
         // Destinations with no Scaffold of their own (Details, Person, ...) render straight onto
         // whatever is behind them and rely on LocalContentColor for their default (unspecified)
         // Text colors - previously an outer Scaffold (removed when tab-switching moved off
@@ -261,6 +257,37 @@ fun IllusionNavHost(
             // LocalTvSafeMarginInsets/tvSafeInsets above) - always fillMaxSize here, no outer
             // padding shrinking the whole graph/background into a smaller box.
             IllusionNavGraph(app, navController, modifier = Modifier.fillMaxSize())
+        }
+    }
+}
+
+private const val SHIMMER_PERIOD_MS = 1100L
+
+/**
+ * Drives [LocalShimmerProgress]: 0 -> 1 linearly every [SHIMMER_PERIOD_MS], then again from 0 -
+ * the same sweep the infinite transition it replaces produced. Does not tick at all in the
+ * economical profile (Modifier.shimmer() draws a flat color there and never reads the value) or
+ * while the player is on top (no placeholder is visible under a full-screen video, and a per-frame
+ * callback is the last thing a weak TV box needs during playback). Its own composable so that
+ * following the current destination recomposes only this function, not the whole nav host.
+ */
+@Composable
+private fun ShimmerClock(navController: NavHostController, economicalMode: Boolean, progress: MutableFloatState) {
+    val currentEntry by navController.currentBackStackEntryAsState()
+    val playerOnTop = currentEntry?.destination?.hasRoute<Destination.Player>() == true
+    if (!economicalMode && !playerOnTop) {
+        LaunchedEffect(Unit) {
+            // The system "animator duration scale", which the infinite transition honoured too:
+            // with animations switched off the placeholder simply stays flat.
+            val scale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+            if (scale <= 0f) return@LaunchedEffect
+            val periodNanos = (SHIMMER_PERIOD_MS * 1_000_000L * scale).toLong().coerceAtLeast(1L)
+            val startNanos = withFrameNanos { it }
+            while (true) {
+                withFrameNanos { now ->
+                    progress.floatValue = ((now - startNanos) % periodNanos).toFloat() / periodNanos
+                }
+            }
         }
     }
 }
@@ -284,6 +311,9 @@ private fun IllusionNavGraph(app: IllusionApplication, navController: NavHostCon
         // couldn't distinguish "fresh tab" from "back from Details" - confirmed bug: sort order
         // silently reset to default every time you opened a card and came back).
         var lastVisitedLibraryCategory by remember { mutableStateOf<Category?>(null) }
+        // Outlives every destination (this scope is never disposed by route changes) - see its
+        // one use in the Splash destination below.
+        val newContentCheckScope = rememberCoroutineScope()
         NavHost(
             navController = navController,
             startDestination = Destination.Splash,
@@ -377,7 +407,12 @@ private fun IllusionNavGraph(app: IllusionApplication, navController: NavHostCon
                         // Fire-and-forget (launch, not awaited) - a real SMB directory walk, even
                         // a "cheap" one, is still real network latency and must never delay
                         // opening the app itself. See NewContentNotifier's own KDoc.
-                        launch { com.illusion.app.data.scan.NewContentNotifier.check(app.libraryScanner) }
+                        // On the nav graph's scope, not this LaunchedEffect's: the navigate()
+                        // just below pops Splash, its composition goes away with the exit
+                        // transition (~350 ms) and a child of this effect was cancelled with it -
+                        // long before a directory walk of the NAS finishes, so the "new files"
+                        // banner on Home practically never appeared.
+                        newContentCheckScope.launch { com.illusion.app.data.scan.NewContentNotifier.check(app.libraryScanner) }
                     }
                     val target = if (hasSources) Destination.Tabs else Destination.Onboarding
                     navController.navigate(target) {

@@ -15,6 +15,13 @@ class WatchProgressRepository(
 
     fun observeHistory(): Flow<List<WatchProgressEntity>> = progressDao.observeHistory()
 
+    /** History joined with its items, hidden ones already dropped - see [WatchProgressDao.observeVisibleHistory]. */
+    fun observeVisibleHistory(): Flow<List<com.illusion.app.data.local.dao.HistoryRow>> = progressDao.observeVisibleHistory()
+
+    /** Progress of the episodes of one series - see [WatchProgressDao.observeForSeries]. */
+    fun observeSeriesProgress(seriesStableId: String): Flow<List<WatchProgressEntity>> =
+        progressDao.observeForSeries(seriesStableId)
+
     suspend fun getProgress(stableId: String): WatchProgressEntity? = progressDao.getForItem(stableId)
 
     fun observeProgress(stableId: String): Flow<WatchProgressEntity?> = progressDao.observeForItem(stableId)
