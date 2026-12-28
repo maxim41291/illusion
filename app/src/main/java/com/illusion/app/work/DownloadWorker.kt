@@ -55,7 +55,10 @@ class DownloadWorker(
         // CoroutineWorker - see DownloadNotifications' own KDoc for why a large file over SMB
         // needs this (Android's background-execution time limit otherwise silently kills the
         // worker partway through, which read as "download speed drops to 0 and never resumes").
-        setForeground(getForegroundInfo())
+        // Not allowed to fail the download: started from the background (a resumed download after
+        // the process was killed) Android 12+ may refuse the foreground service outright.
+        runCatching { setForeground(getForegroundInfo()) }
+            .onFailure { android.util.Log.w("DownloadWorker", "no foreground service for this run", it) }
         val info = try {
             sourceRepository.connectionInfoById(item.sourceId)
         } catch (e: MissingSmbCredentialException) {
@@ -118,8 +121,15 @@ class DownloadWorker(
             // Leave the partial file and its DB row alone - an explicit user cancel already deletes
             // both via DownloadRepository.remove() (wired to the cancel button), and any other stop
             // reason (lost network constraint, Doze/battery restrictions, a stray touch) should resume
-            // from here on the next attempt rather than restart from zero.
-            Result.failure()
+            // from here on the next attempt rather than restart from zero. "Next attempt" is real
+            // only when WorkManager itself stopped this run - it then reschedules or was told to
+            // cancel. A cancellation from anywhere else ends the work for good, and the row must
+            // not stay DOWNLOADING: with no work behind it the episode list showed a spinner
+            // forever (user report, 2026-12-28).
+            if (isStopped) Result.failure() else failWith(stableId, videoUri, item.sizeBytes, "Загрузка прервана")
+        } catch (e: Exception) {
+            android.util.Log.w("DownloadWorker", "download of $stableId failed", e)
+            failWith(stableId, videoUri, item.sizeBytes, e.message ?: "Ошибка загрузки")
         }
     }
 

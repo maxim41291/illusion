@@ -23,6 +23,11 @@ class DownloadRepository(private val context: Context, private val dao: Download
 
     suspend fun upsert(download: DownloadEntity) = dao.upsert(download)
 
+    /** Ids of downloads the database still calls queued or in progress. */
+    suspend fun unfinishedIds(): List<String> = dao.getAllOnce()
+        .filter { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING }
+        .map { it.stableId }
+
     /** Deletes the DB row and the downloaded video + subtitle files themselves - the two must never drift apart or a stale row would point at nothing. */
     suspend fun remove(stableId: String) {
         dao.getForItem(stableId)?.let { entity ->

@@ -140,6 +140,11 @@ class IllusionApplication : Application(), Configuration.Provider, SingletonImag
         // Daily background update check with a notification - KEEP, so this re-run on every launch
         // never resets the schedule. The worker itself applies the user's interval/off setting.
         com.illusion.app.work.WorkScheduler.schedulePeriodicUpdateCheck(this)
+        applicationScope.launch {
+            runCatching {
+                com.illusion.app.work.WorkScheduler.resumeInterruptedDownloads(this@IllusionApplication, downloadRepository.unfinishedIds())
+            }
+        }
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =

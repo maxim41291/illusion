@@ -97,6 +97,25 @@ object WorkScheduler {
         )
     }
 
+    /**
+     * Puts back in the queue every download in [stableIds] that has no live work behind it. A row
+     * can be left DOWNLOADING with nothing running (process killed mid-write, a work record
+     * pruned, an old build's worker that ended without touching the row) - the UI then spins on
+     * it forever, and the download button it would need is exactly what the spinner replaces.
+     * The worker resumes from the bytes already on disk.
+     */
+    suspend fun resumeInterruptedDownloads(context: Context, stableIds: List<String>) {
+        val workManager = WorkManager.getInstance(context)
+        stableIds.forEach { stableId ->
+            val alive = workManager.getWorkInfosForUniqueWorkFlow(downloadWorkName(stableId)).first()
+                .any { !it.state.isFinished }
+            if (!alive) {
+                android.util.Log.i("WorkScheduler", "resuming interrupted download $stableId")
+                enqueueDownload(context, stableId)
+            }
+        }
+    }
+
     fun cancelDownload(context: Context, stableId: String) {
         WorkManager.getInstance(context).cancelUniqueWork(downloadWorkName(stableId))
     }
