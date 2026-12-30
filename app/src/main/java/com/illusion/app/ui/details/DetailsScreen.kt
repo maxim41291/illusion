@@ -302,7 +302,11 @@ fun DetailsScreen(
                 // argument, so tapping any episode in the list played the show's representative
                 // episode (S1E1) instead of the one tapped, confirmed on-device.
                 onPlay = { stableId ->
-                    if (download?.status == DownloadStatus.COMPLETED || com.illusion.app.ui.common.isOnLocalNetwork(context)) {
+                    // The download checked is the TAPPED item's: `download` belongs to the card itself,
+                    // which for a series is its representative episode - offline, every downloaded
+                    // episode but that one was refused here.
+                    val tapped = downloads[stableId] ?: download?.takeIf { it.stableId == stableId }
+                    if (tapped?.status == DownloadStatus.COMPLETED || com.illusion.app.ui.common.isOnLocalNetwork(context)) {
                         onPlay(stableId)
                     } else {
                         scope.launch { snackbarHostState.showSnackbar(offlineWarning) }
