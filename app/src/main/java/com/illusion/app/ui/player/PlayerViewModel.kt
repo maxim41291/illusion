@@ -1069,6 +1069,10 @@ class PlayerViewModel(
         val uri = download?.let { it.contentUri.toUri() } ?: SmbMediaUri.build(item.sourceId, item.filePath, item.sizeBytes)
         val subtitleConfigs = if (download != null && download.subtitles.isNotEmpty()) {
             download.subtitles.map { sub -> buildSubtitleConfig(sub.uri.toUri(), sub.remotePath) }
+        } else if (download != null && !com.illusion.app.ui.common.isOnLocalNetwork(appContext)) {
+            // A local file played away from the home network: its subtitles on the server are
+            // out of reach, and asking for them only buys a failed SMB connection per file.
+            emptyList()
         } else {
             item.subtitlePaths.map { path -> buildSubtitleConfig(item.sourceId, path) }
         }
@@ -1456,7 +1460,16 @@ class PlayerViewModel(
         val next = if (seriesId != null) {
             val episodes = libraryRepository.observeEpisodes(seriesId).first()
             val currentIndex = episodes.indexOfFirst { it.stableId == item.stableId }
-            episodes.getOrNull(currentIndex + 1)
+            if (currentIndex < 0) {
+                null
+            } else if (com.illusion.app.ui.common.isOnLocalNetwork(appContext)) {
+                episodes.getOrNull(currentIndex + 1)
+            } else {
+                // Away from the home network only downloaded episodes can play: the next one is
+                // the next DOWNLOADED one, so autoplay and the "next episode" button skip over
+                // the gaps instead of opening a file that ends in an SMB error.
+                episodes.drop(currentIndex + 1).firstOrNull { completedDownload(it.stableId) != null }
+            }
         } else {
             null
         }

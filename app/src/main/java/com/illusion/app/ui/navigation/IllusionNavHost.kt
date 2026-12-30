@@ -752,6 +752,8 @@ private fun TabsHost(
             val collections by homeViewModel.collections.collectAsState()
             val hasNewContent by homeViewModel.hasNewContent.collectAsState()
             val homeContext = LocalContext.current
+            val homeScope = rememberCoroutineScope()
+            val resumeOfflineWarning = stringResource(R.string.details_offline_warning)
             HomeScreen(
                 continueWatching = continueWatching,
                 randomPicks = randomPicks,
@@ -764,7 +766,20 @@ private fun TabsHost(
                 onOpenSearch = { navController.navigate(Destination.Search()) },
                 onOpenCollection = { name -> navController.navigate(Destination.Collection(name)) },
                 onOpenItem = { stableId -> navController.navigate(Destination.Details(stableId)) },
-                onResumeItem = { stableId -> navController.navigate(Destination.Player(stableId)) { launchSingleTop = true } },
+                // Same rule as the Details screen's play button: away from the home network only
+                // a finished download may open the player - anything else would land on the
+                // player's own SMB error, which reads as a broken player rather than "no Wi-Fi".
+                onResumeItem = { stableId ->
+                    homeScope.launch {
+                        val playable = com.illusion.app.ui.common.isOnLocalNetwork(homeContext) ||
+                            app.downloadRepository.getForItem(stableId)?.status == com.illusion.app.data.local.entity.DownloadStatus.COMPLETED
+                        if (playable) {
+                            navController.navigate(Destination.Player(stableId)) { launchSingleTop = true }
+                        } else {
+                            android.widget.Toast.makeText(homeContext, resumeOfflineWarning, android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }
+                },
                 hasNewContent = hasNewContent,
                 onRescanNow = {
                     homeViewModel.dismissNewContentBanner()
