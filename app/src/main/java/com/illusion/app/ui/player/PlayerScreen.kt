@@ -16,6 +16,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -179,6 +180,7 @@ fun PlayerScreen(
     )
     LaunchedEffect(stableId, isTrailer) { viewModel.load(stableId, playTrailer = isTrailer) }
     val uiState by viewModel.state.collectAsState()
+    val oldVideoEnhanceCartoon by viewModel.oldVideoEnhanceCartoon.collectAsState()
     // Collected (not read as a plain viewModel.player property access) so this composition
     // actually recomposes when reloadPlayer() swaps in a fresh ExoPlayer instance - a plain
     // property read wouldn't be observed by Compose's snapshot system.
@@ -350,8 +352,12 @@ fun PlayerScreen(
             resizeModeLabel = null
         }
     }
-    val sharpenOnLabel = stringResource(R.string.player_sharpen_on_label)
-    val sharpenOffLabel = stringResource(R.string.player_sharpen_off_label)
+    val pictureModeLabels = listOf(
+        stringResource(R.string.player_sharpen_off_label),
+        stringResource(R.string.player_sharpen_on_label),
+        stringResource(R.string.player_picture_mode_enhance),
+        stringResource(R.string.player_picture_mode_cartoon)
+    )
     LaunchedEffect(sharpenToggleLabel) {
         if (sharpenToggleLabel != null) {
             delay(800)
@@ -661,6 +667,46 @@ fun PlayerScreen(
             )
         }
 
+        // The comparison divider itself is drawn by the shader inside the video frame; this is only
+        // a 48dp strip over it to grab. Positions go through the content frame's own bounds and
+        // scale, since the divider is in video coordinates and the frame may be letterboxed or zoomed.
+        if (!isInPip && !isLocked && uiState.oldVideoEnhanceCompare) {
+            var split by remember { mutableFloatStateOf(viewModel.oldVideoEnhanceSplit) }
+            val gripHalfPx = with(LocalDensity.current) { 24.dp.toPx() }
+            fun videoSpan(): Pair<Float, Float>? {
+                val frame = playerViewRef?.let { findContentFrame(it) } ?: return null
+                val shown = frame.width * frame.scaleX
+                if (shown <= 0f) return null
+                return (frame.left + (frame.width - shown) / 2f) to shown
+            }
+            Box(
+                modifier = Modifier
+                    .offset {
+                        videoZoom // re-place the grip when the picture is pinched
+                        val span = videoSpan()
+                        val x = if (span == null) 0f else span.first + split * span.second
+                        IntOffset((x - gripHalfPx).roundToInt(), 0)
+                    }
+                    .width(48.dp)
+                    .fillMaxHeight()
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, drag ->
+                            change.consume()
+                            val span = videoSpan() ?: return@detectDragGestures
+                            split = (split + drag.x / span.second).coerceIn(0.03f, 0.97f)
+                            viewModel.oldVideoEnhanceSplit = split
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .background(Color.White.copy(alpha = 0.9f), CircleShape)
+                )
+            }
+        }
+
         if (!isInPip) {
             resizeModeLabel?.let { label ->
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -763,12 +809,14 @@ fun PlayerScreen(
                         isCasting = castState.isCasting,
                         decoderMode = uiState.decoderMode,
                         onDecoderModeChange = { mode -> bumpInteraction(); viewModel.setDecoderMode(mode) },
-                        sharpenEnabled = uiState.sharpenEnabled,
-                        onToggleSharpen = {
+                        // Read during composition on purpose: uiState (collected above) changes
+                        // whenever either switch does, which is what re-reads these.
+                        pictureMode = viewModel.pictureMode(),
+                        upscalerAvailable = viewModel.upscalerAvailable(),
+                        onPictureModeChange = { mode ->
                             bumpInteraction()
-                            val nowEnabled = !uiState.sharpenEnabled
-                            viewModel.setSharpenEnabled(nowEnabled)
-                            sharpenToggleLabel = if (nowEnabled) sharpenOnLabel else sharpenOffLabel
+                            viewModel.setPictureMode(mode)
+                            sharpenToggleLabel = pictureModeLabels[mode]
                         },
                         sleepTimerRemainingMs = uiState.sleepTimerRemainingMs,
                         onSetSleepTimer = { duration -> bumpInteraction(); viewModel.setSleepTimer(duration) },
@@ -1009,6 +1057,12 @@ fun PlayerScreen(
             sharpenAmount = uiState.sharpenAmount,
             onSharpenAmountChange = viewModel::setSharpenAmount,
             onResetSharpenAmount = viewModel::resetSharpenAmount,
+            oldVideoEnhanceEnabled = uiState.oldVideoEnhanceEnabled,
+            onOldVideoEnhanceEnabledChange = viewModel::setOldVideoEnhanceEnabled,
+            oldVideoEnhanceCartoon = oldVideoEnhanceCartoon,
+            onOldVideoEnhanceCartoonChange = viewModel::setOldVideoEnhanceCartoon,
+            oldVideoEnhanceCompare = uiState.oldVideoEnhanceCompare,
+            onOldVideoEnhanceCompareChange = viewModel::setOldVideoEnhanceCompare,
             subtitleTextColor = uiState.subtitleTextColor,
             onSubtitleTextColorChange = viewModel::setSubtitleTextColor,
             subtitleBackgroundOpacity = uiState.subtitleBackgroundOpacity,

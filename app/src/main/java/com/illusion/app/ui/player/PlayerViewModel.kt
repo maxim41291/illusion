@@ -137,6 +137,10 @@ data class PlayerUiState(
     val decoderMode: com.illusion.app.domain.model.DecoderMode = com.illusion.app.domain.model.DecoderMode.AUTO,
     val sharpenEnabled: Boolean = false,
     val sharpenAmount: Float = 0.4f,
+    /** The user's own switch for the experimental 2x "old video" upscaler - whether the current video actually gets it is [PlayerViewModel]'s decision (see its enhanceRefusal). */
+    val oldVideoEnhanceEnabled: Boolean = false,
+    /** Half-screen comparison for that upscaler: left enhanced, right plain. Not persisted. */
+    val oldVideoEnhanceCompare: Boolean = false,
     val seekDurationMs: Long = 10_000L,
     /** True once sharpen has been turned on at least once this player session - aspect-ratio cycling is inert from that point on (see the comment in [PlayerViewModel.init]). */
     val doubleTapSeekEnabled: Boolean = true,
@@ -148,6 +152,12 @@ data class PlayerUiState(
 )
 
 private const val SCRUB_SEEK_INTERVAL_MS = 150L
+
+/** Strength of the sharpening built into [OldVideoEnhanceEffect] (0..1). Fixed for the prototype; the shader reads it per frame, so a control can be added without a reload. */
+private const val OLD_VIDEO_ENHANCE_SHARPNESS = 0.5f
+
+/** See [PlayerViewModel.reconcileVideoEffects]. One is the normal case; the second covers a decision first taken on a stale format or decoder name. */
+private const val MAX_EFFECTS_RELOADS_PER_FILE = 2
 private const val PREVIEW_PLAYER_LINGER_MS = 20_000L
 
 @OptIn(UnstableApi::class)
@@ -266,6 +276,185 @@ class PlayerViewModel(
     private var videoDecoderName: String? = null
     private var audioDecoderName: String? = null
 
+    // ---- Which GL effects a video gets (sharpen / experimental "old video" upscaler) -----------
+    // Declared above the first init block on purpose: its collectors may run inline before
+    // properties declared below it are initialised.
+
+    private enum class VideoEffectsKind { NONE, SHARPEN, ENHANCE }
+
+    /**
+     * What was last handed to setVideoEffects() on the CURRENT [player] instance. The list of a
+     * live player is never changed (hang / EGL_BAD_ALLOC, see [SharpenEffect]'s KDoc and the
+     * comments in the sharpen collector below): when this differs from what the video should
+     * have, the only way across is [reloadPlayer], which attaches the right list to a fresh
+     * instance before anything is loaded into it.
+     */
+    private var attachedEffectsKind = VideoEffectsKind.NONE
+
+    /** Input format of the video renderer for the file being played - null until it reports one; cleared whenever another file or player is started. */
+    private var videoInputFormat: androidx.media3.common.Format? = null
+
+    /**
+     * Format and decoder last seen for a file, so that a fresh player for the SAME file (a reload)
+     * can get its effects before prepare(), when the player itself knows neither yet. A file seen
+     * for the first time starts with exactly what it got before this feature existed, and
+     * [reconcileVideoEffects] corrects that once the renderer has reported both.
+     */
+    private class KnownVideo(val key: String, val format: androidx.media3.common.Format, val decoderName: String)
+    private var knownVideo: KnownVideo? = null
+
+    /** Reloads [reconcileVideoEffects] has asked for on behalf of [effectsReloadKey] - capped, so a decision that keeps disagreeing with itself can't loop. */
+    private var effectsReloadKey: String? = null
+    private var effectsReloads = 0
+
+    /** Live values the upscaler's shader reads per frame on the GL thread (see [OldVideoEnhanceEffect]). */
+    @Volatile
+    private var enhanceEnabledValue = false
+    @Volatile
+    private var enhanceCompareValue = false
+
+    /** Where the comparison divider sits, 0..1 across the video frame; dragged on the player screen, read by the shader per frame. */
+    @Volatile
+    var oldVideoEnhanceSplit = 0.5f
+
+    /** Its own flow rather than a [PlayerUiState] field, which playItem rebuilds from scratch. */
+    private val _oldVideoEnhanceCartoon = MutableStateFlow(false)
+    val oldVideoEnhanceCartoon: StateFlow<Boolean> = _oldVideoEnhanceCartoon.asStateFlow()
+
+    @Volatile
+    private var enhanceCartoonValue = false
+
+    init {
+        viewModelScope.launch {
+            settingsRepository.oldVideoEnhanceCartoon.distinctUntilChanged().collect {
+                enhanceCartoonValue = it
+                _oldVideoEnhanceCartoon.value = it
+            }
+        }
+    }
+
+    fun setOldVideoEnhanceCartoon(cartoon: Boolean) {
+        viewModelScope.launch { settingsRepository.setOldVideoEnhanceCartoon(cartoon) }
+    }
+
+
+    /** Filled by the effect attached to the current player; replaced with each new attachment so an earlier player's numbers don't pass for this one's. */
+    private var enhanceStats = OldVideoEnhanceStats()
+
+    /** Sum of AnalyticsListener.onDroppedVideoFrames for the current player instance, for the diagnostic overlay. */
+    private var droppedVideoFrames = 0
+
+    private fun effectsKeyOf(item: MediaItemEntity?, trailerItem: MediaItemEntity?): String? =
+        item?.stableId ?: trailerItem?.let { "${it.stableId}#trailer" }
+
+    /**
+     * Null when the experimental upscaler is right for this video, otherwise the reason it is not -
+     * shown as is in the diagnostic overlay. Deliberately narrow: SD only (the shader doubles the
+     * frame), never HDR or Dolby Vision (the effect knows nothing about either transfer), and only
+     * video the platform decodes - GL effects never reach frames of the app's own FFmpeg decoder.
+     */
+    private fun enhanceRefusal(format: androidx.media3.common.Format?, decoderName: String?): String? = when {
+        !enhanceEnabledValue -> "выключено"
+        constrainedDevice -> "режим производительности или режим ТВ"
+        format == null || decoderName == null -> "видео ещё не определено"
+        decoderName.startsWith("ffmpeg-") -> "декодер FFmpeg"
+        format.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION ||
+            format.codecs?.let { it.startsWith("dvhe") || it.startsWith("dvh1") || it.startsWith("dva1") || it.startsWith("dvav") } == true ->
+            "Dolby Vision"
+        format.colorInfo?.colorTransfer == C.COLOR_TRANSFER_ST2084 ||
+            format.colorInfo?.colorTransfer == C.COLOR_TRANSFER_HLG -> "HDR"
+        format.width <= 0 || format.height <= 0 -> "разрешение неизвестно"
+        format.width > OLD_VIDEO_MAX_WIDTH || format.height > OLD_VIDEO_MAX_HEIGHT -> "высокое разрешение"
+        else -> null
+    }
+
+    /** The one place that decides which effects a video gets. Without the upscaler it is what it always was: sharpen if its switch is on, otherwise nothing. */
+    private fun videoEffectsKindFor(format: androidx.media3.common.Format?, decoderName: String?): VideoEffectsKind = when {
+        enhanceRefusal(format, decoderName) == null -> VideoEffectsKind.ENHANCE
+        _state.value.sharpenEnabled -> VideoEffectsKind.SHARPEN
+        else -> VideoEffectsKind.NONE
+    }
+
+    /**
+     * The only caller of setVideoEffects(). NONE makes no call at all rather than passing an empty
+     * list - any call switches the renderer onto the effects pipeline for good (see the sharpen
+     * collector). The upscaler replaces sharpen instead of joining it: it sharpens on its own.
+     */
+    private fun attachVideoEffects(target: ExoPlayer, kind: VideoEffectsKind) {
+        when (kind) {
+            VideoEffectsKind.NONE -> return
+            VideoEffectsKind.SHARPEN -> target.setVideoEffects(listOf(SharpenEffect { sharpenAmountValue }))
+            VideoEffectsKind.ENHANCE -> target.setVideoEffects(
+                listOf(
+                    OldVideoEnhanceEffect(
+                        stats = OldVideoEnhanceStats().also { enhanceStats = it },
+                        // Switched off (or the device became constrained) while still attached: plain
+                        // picture from the next frame, the reload that detaches it follows.
+                        modeProvider = { if (!enhanceEnabledValue || constrainedDevice) 0 else if (enhanceCartoonValue) 2 else 1 },
+                        splitProvider = { if (enhanceCompareValue) oldVideoEnhanceSplit else 1f },
+                        sharpnessProvider = { OLD_VIDEO_ENHANCE_SHARPNESS }
+                    )
+                )
+            )
+        }
+        attachedEffectsKind = kind
+    }
+
+    /** For a player nothing has been loaded into yet: effects for the file identified by [key], from what is remembered about it. */
+    private fun attachInitialVideoEffects(fresh: ExoPlayer, key: String?) {
+        attachedEffectsKind = VideoEffectsKind.NONE
+        droppedVideoFrames = 0
+        val known = knownVideo?.takeIf { it.key == key }
+        attachVideoEffects(fresh, videoEffectsKindFor(known?.format, known?.decoderName))
+    }
+
+    /**
+     * Called whenever something the decision depends on becomes known or changes (renderer format,
+     * decoder, the switch, the device profile). Only acts on a mismatch that involves the upscaler -
+     * sharpen on/off keeps its own long-standing handling in the collector below - and then only
+     * through [reloadPlayer]. After that reload the fresh player already carries the right list
+     * (see [knownVideo]), so the same decision comes out equal and nothing further happens;
+     * [MAX_EFFECTS_RELOADS_PER_FILE] is the backstop if it ever does not.
+     */
+    private fun reconcileVideoEffects() {
+        val key = effectsKeyOf(currentItem, currentTrailerItem) ?: return
+        val format = videoInputFormat ?: return
+        val decoderName = videoDecoderName ?: return
+        knownVideo = KnownVideo(key, format, decoderName)
+        if (key != effectsReloadKey) {
+            effectsReloadKey = key
+            effectsReloads = 0
+        }
+        val wanted = videoEffectsKindFor(format, decoderName)
+        if (wanted == attachedEffectsKind) return
+        if (wanted != VideoEffectsKind.ENHANCE && attachedEffectsKind != VideoEffectsKind.ENHANCE) return
+        // Two changes need no reload, so the switch acts at once (the owner asked for a toggle that
+        // does not restart the player). Switching ON with nothing attached yet: a first list on a
+        // live player is fine - the sharpen collector has always done exactly that. Switching OFF
+        // while attached: the shader's own mode 0 already shows the plain picture (see modeProvider),
+        // and the effect simply stays for the rest of this player. Everything else (sharpen <->
+        // upscaler, a decoder or format the upscaler must not touch) still goes through a reload,
+        // because replacing or emptying a live list is what hangs the pipeline.
+        if (wanted == VideoEffectsKind.ENHANCE && attachedEffectsKind == VideoEffectsKind.NONE) {
+            attachVideoEffects(player, VideoEffectsKind.ENHANCE)
+            android.util.Log.i("PlayerViewModel", "Video effects NONE -> ENHANCE for ${format.width}x${format.height} on $decoderName, attached live")
+            return
+        }
+        if (attachedEffectsKind == VideoEffectsKind.ENHANCE && wanted == VideoEffectsKind.NONE &&
+            (!enhanceEnabledValue || constrainedDevice)
+        ) return
+        if (effectsReloads >= MAX_EFFECTS_RELOADS_PER_FILE) {
+            android.util.Log.w("PlayerViewModel", "Video effects still $attachedEffectsKind, wanted $wanted - not reloading again")
+            return
+        }
+        effectsReloads++
+        android.util.Log.i(
+            "PlayerViewModel",
+            "Video effects $attachedEffectsKind -> $wanted for ${format.width}x${format.height} on $decoderName, reloading"
+        )
+        reloadPlayer()
+    }
+
     /**
      * Bumped whenever the video Surface has to be replaced before anything else draws into it.
      * FfmpegVideoDecoder draws through ANativeWindow_lock, which connects the Surface as a CPU
@@ -363,6 +552,8 @@ class PlayerViewModel(
                 initializedTimestampMs: Long,
                 initializationDurationMs: Long
             ) {
+                // A released player's last events can still be queued behind the swap.
+                if (target !== player) return
                 videoDecoderName = decoderName
                 if (decoderName.startsWith("ffmpeg-")) surfaceUsedByCpuRenderer = true
                 // Only the platform's own MPEG-4 decoder mangles ASP streams - with FFmpeg taking the
@@ -371,6 +562,27 @@ class PlayerViewModel(
                 _state.update {
                     it.copy(videoCodecPoorlySupported = decoderName in PLATFORM_ASP_BROKEN_DECODERS)
                 }
+                reconcileVideoEffects()
+            }
+
+            // MediaCodecVideoRenderer reports the decoder first and the format after it, so the
+            // effects decision is tried from both callbacks and goes through on the second.
+            override fun onVideoInputFormatChanged(
+                eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                format: androidx.media3.common.Format,
+                decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?
+            ) {
+                if (target !== player) return
+                videoInputFormat = format
+                reconcileVideoEffects()
+            }
+
+            override fun onDroppedVideoFrames(
+                eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                droppedFrames: Int,
+                elapsedMs: Long
+            ) {
+                if (target === player) droppedVideoFrames += droppedFrames
             }
 
             override fun onAudioDecoderInitialized(
@@ -479,6 +691,8 @@ class PlayerViewModel(
                 _state.update { it.copy(decoderMode = mode) }
                 if (mode == decoderModeForCurrentPlayer) return@collect
                 decoderModeForCurrentPlayer = mode
+                // Another decoder may now take the track; let the effects decision act again.
+                effectsReloads = 0
                 reloadPlayer()
             }
         }
@@ -530,6 +744,13 @@ class PlayerViewModel(
                     sharpenAmountValue = amount
                     sharpenEnabledValue = enabled
                     when {
+                        // The upscaler owns this player's effect list and keeps owning it whatever
+                        // the sharpen switch says (see videoEffectsKindFor) - nothing to change on
+                        // the player. Recorded as applied so that the amount-only branch below
+                        // still recognises a SharpenEffect a later reload attaches.
+                        attachedEffectsKind == VideoEffectsKind.ENHANCE -> {
+                            if (enabled) appliedEffect = true
+                        }
                         // Amount-only change while sharpen is already running: the shader picks the
                         // new uniform up on its next frame. Touching setVideoEffects() here is what
                         // froze playback mid-drag (confirmed on-device, see SharpenEffect's KDoc).
@@ -546,7 +767,9 @@ class PlayerViewModel(
                             reloadPlayer()
                         }
                         enabled -> {
-                            player.setVideoEffects(listOf(SharpenEffect { sharpenAmountValue }))
+                            // Already attached by a reload: the strength is a live uniform, and a
+                            // second list on a live player is exactly what must not happen.
+                            if (attachedEffectsKind == VideoEffectsKind.NONE) attachVideoEffects(player, VideoEffectsKind.SHARPEN)
                             appliedEffect = true
                         }
                         // Was a plain player.setVideoEffects(emptyList()) call - crashed on-device
@@ -603,6 +826,39 @@ class PlayerViewModel(
     @Volatile
     private var sharpenEnabledValue: Boolean = false
 
+    /**
+     * The top bar's one picture button (the owner asked for the upscaler to be merged into the
+     * sharpen button rather than get an icon of its own): 0 off, 1 sharpen, 2 upscaler,
+     * 3 upscaler for drawn animation. Modes 2 and 3 exist only for a video the upscaler accepts;
+     * sharpen stays on underneath them, so the next HD file still gets it.
+     */
+    fun pictureMode(): Int {
+        val state = _state.value
+        val upscalerPossible = enhanceRefusalIgnoringSwitch() == null
+        return when {
+            state.oldVideoEnhanceEnabled && upscalerPossible -> if (enhanceCartoonValue) 3 else 2
+            state.sharpenEnabled -> 1
+            else -> 0
+        }
+    }
+
+    /** Whether the playing video is one the upscaler takes at all (modes 2 and 3). */
+    fun upscalerAvailable(): Boolean = enhanceRefusalIgnoringSwitch() == null
+
+    fun setPictureMode(mode: Int) {
+        viewModelScope.launch {
+            settingsRepository.setSharpenEnabled(mode != 0)
+            settingsRepository.setOldVideoEnhanceEnabled(mode >= 2)
+            settingsRepository.setOldVideoEnhanceCartoon(mode == 3)
+        }
+    }
+
+    private fun enhanceRefusalIgnoringSwitch(): String? {
+        val was = enhanceEnabledValue
+        enhanceEnabledValue = true
+        return try { enhanceRefusal(videoInputFormat, videoDecoderName) } finally { enhanceEnabledValue = was }
+    }
+
     fun setSharpenEnabled(enabled: Boolean) {
         viewModelScope.launch { settingsRepository.setSharpenEnabled(enabled) }
     }
@@ -613,6 +869,16 @@ class PlayerViewModel(
 
     fun resetSharpenAmount() {
         viewModelScope.launch { settingsRepository.setSharpenAmount(SHARPEN_AMOUNT_DEFAULT) }
+    }
+
+    fun setOldVideoEnhanceEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setOldVideoEnhanceEnabled(enabled) }
+    }
+
+    /** Not a setting: a way to look at the difference, forgotten with the player screen. Read by the shader per frame, so no reload. */
+    fun setOldVideoEnhanceCompare(compare: Boolean) {
+        enhanceCompareValue = compare
+        _state.update { it.copy(oldVideoEnhanceCompare = compare) }
     }
 
     fun setSeekDurationSeconds(seconds: Int) {
@@ -660,6 +926,10 @@ class PlayerViewModel(
             }
             currentItem = item
             currentTrailerItem = null
+            // From here on the effects key names this file while the player may still hold the
+            // previous one: without this, reconcileVideoEffects could remember the previous
+            // file's format under the new key before playItem gets to load anything.
+            videoInputFormat = null
 
             // Was a manual "open in external player" button inside the player's own settings
             // sheet (one-off, had to be tapped every single time) - moved to a persistent Settings
@@ -737,7 +1007,7 @@ class PlayerViewModel(
             _player.value = fresh
             cuesSeekDisabledForCurrentPlayer = needsCuesWorkaround
             playbackService?.attachPlayer(fresh)
-            if (_state.value.sharpenEnabled) fresh.setVideoEffects(listOf(SharpenEffect { sharpenAmountValue }))
+            attachInitialVideoEffects(fresh, item.stableId)
         }
         if (!needsCuesWorkaround) {
             // First play of a file with no known Cues-table problem: watch for the exact signature
@@ -797,6 +1067,9 @@ class PlayerViewModel(
         // film's frames for as long as it lingered.
         endScrubMode()
         releasePreviewPlayer()
+        // The previous file's format must not be paired with this file's decoder in
+        // reconcileVideoEffects - the renderer reports a new one for this file.
+        videoInputFormat = null
         player.setMediaItem(mediaItem, startPositionMs)
         player.prepare()
         player.playWhenReady = autoPlay
@@ -831,6 +1104,8 @@ class PlayerViewModel(
                 decoderMode = it.decoderMode,
                 sharpenEnabled = it.sharpenEnabled,
                 sharpenAmount = it.sharpenAmount,
+                oldVideoEnhanceEnabled = it.oldVideoEnhanceEnabled,
+                oldVideoEnhanceCompare = it.oldVideoEnhanceCompare,
                 seekDurationMs = it.seekDurationMs,
                 doubleTapSeekEnabled = it.doubleTapSeekEnabled,
                 swipeSeekEnabled = it.swipeSeekEnabled,
@@ -958,6 +1233,7 @@ class PlayerViewModel(
         // reloadPlayer() exists for the sharpen-effects pipeline, unrelated to Cues workaround
         // status, so this must not silently reset a file back to the mode that was hanging it.
         videoDecoderName = null
+        videoInputFormat = null
         audioDecoderName = null
         val fresh = createPlayer(disableCuesSeek = cuesSeekDisabledForCurrentPlayer)
         attachListeners(fresh)
@@ -968,7 +1244,7 @@ class PlayerViewModel(
         // MediaSession's player can't be swapped in place - re-attaching rebuilds it around the
         // fresh instance so the notification keeps working after a sharpen-triggered reload.
         playbackService?.attachPlayer(fresh)
-        if (_state.value.sharpenEnabled) fresh.setVideoEffects(listOf(SharpenEffect { sharpenAmountValue }))
+        attachInitialVideoEffects(fresh, effectsKeyOf(item, trailerItem))
 
         viewModelScope.launch {
             when {
@@ -1020,6 +1296,7 @@ class PlayerViewModel(
             .setMediaMetadata(MediaMetadata.Builder().setTitle(item.title).build())
             .build()
         if (retireCpuRenderedSurface()) player.clearVideoSurface()
+        videoInputFormat = null
         player.setMediaItem(mediaItem, startPositionMs)
         player.prepare()
         player.playWhenReady = autoPlay
@@ -1034,6 +1311,8 @@ class PlayerViewModel(
                 decoderMode = it.decoderMode,
                 sharpenEnabled = it.sharpenEnabled,
                 sharpenAmount = it.sharpenAmount,
+                oldVideoEnhanceEnabled = it.oldVideoEnhanceEnabled,
+                oldVideoEnhanceCompare = it.oldVideoEnhanceCompare,
                 seekDurationMs = it.seekDurationMs,
                 doubleTapSeekEnabled = it.doubleTapSeekEnabled,
                 swipeSeekEnabled = it.swipeSeekEnabled,
@@ -1368,6 +1647,21 @@ class PlayerViewModel(
             constrainedDeviceFlow.collect { constrained ->
                 constrainedDevice = constrained
                 if (constrained) releasePreviewPlayer()
+                reconcileVideoEffects()
+            }
+        }
+        viewModelScope.launch {
+            // distinctUntilChanged: the DataStore flow re-emits on a write to ANY preference, and
+            // each emission here lifts the reload cap below.
+            settingsRepository.oldVideoEnhanceEnabled.distinctUntilChanged().collect { enabled ->
+                enhanceEnabledValue = enabled
+                if (!enabled) enhanceCompareValue = false
+                _state.update {
+                    it.copy(oldVideoEnhanceEnabled = enabled, oldVideoEnhanceCompare = it.oldVideoEnhanceCompare && enabled)
+                }
+                // The user's own change is a new decision, not a repeat of the last one.
+                effectsReloads = 0
+                reconcileVideoEffects()
             }
         }
         viewModelScope.launch {
@@ -1550,8 +1844,87 @@ class PlayerViewModel(
         videoDecoderName = videoDecoderName,
         audioDecoderName = audioDecoderName,
         audioTracks = _state.value.audioTracks,
-        subtitleTracks = _state.value.subtitleTracks
+        subtitleTracks = _state.value.subtitleTracks,
+        enhanceDiagnostics = enhanceDiagnostics()
     )
+
+    private var batteryReadAtMs = 0L
+    private var batteryLine = ""
+
+    /** Sticky-broadcast lookup, so no receiver stays registered; cached because the overlay text is rebuilt twice a second while open. */
+    private fun batteryDiagnostics(): String {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (batteryLine.isNotEmpty() && now - batteryReadAtMs < 5_000) return batteryLine
+        batteryReadAtMs = now
+        val battery = runCatching {
+            appContext.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        val tenths = battery?.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) ?: Int.MIN_VALUE
+        val level = battery?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val thermal = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            (appContext.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.currentThermalStatus
+        } else {
+            null
+        }
+        batteryLine = buildString {
+            append("Батарея: ")
+            append(if (tenths != Int.MIN_VALUE) "%.1f °C".format(tenths / 10f) else "температура неизвестна")
+            if (level >= 0) append(", заряд $level%")
+            // 0 = none ... 6 = shutdown (PowerManager.THERMAL_STATUS_*).
+            if (thermal != null) append(", троттлинг $thermal из 6")
+        }
+        return batteryLine
+    }
+
+    /** The "old video" upscaler's block of the diagnostic overlay: whether it runs and why not, sizes, shader time, dropped frames, battery. */
+    private fun enhanceDiagnostics(): String = buildString {
+        val format = videoInputFormat ?: player.videoFormat
+        val refusal = enhanceRefusal(format, videoDecoderName)
+        appendLine("Улучшение старого видео")
+        val attached = attachedEffectsKind == VideoEffectsKind.ENHANCE
+        when {
+            attached && enhanceStats.framesDrawn > 0 && enhanceStats.passthrough ->
+                appendLine("Состояние: подключено, но кадр пропускается без изменений (HDR или высокое разрешение)")
+            attached && refusal == null && enhanceStats.framesDrawn > 0 ->
+                appendLine("Состояние: работает" + if (enhanceCompareValue) " (сравнение: слева улучшено, справа как было)" else "")
+            attached && refusal == null -> appendLine("Состояние: подключено, кадров пока не было")
+            attached -> appendLine("Состояние: отключается - $refusal")
+            refusal == null -> appendLine("Состояние: положено, но не подключено (ожидается перезапуск плеера)")
+            else -> appendLine("Состояние: не работает - $refusal")
+        }
+        if (attached && enhanceStats.framesDrawn > 0) {
+            appendLine(
+                "Размер кадра: ${enhanceStats.inputWidth}x${enhanceStats.inputHeight} -> " +
+                    "${enhanceStats.outputWidth}x${enhanceStats.outputHeight}"
+            )
+            if (enhanceStats.timedFrames > 0) {
+                appendLine("Шейдер: в среднем ${"%.2f".format(enhanceStats.averageDrawMs)} мс на кадр (замеров: ${enhanceStats.timedFrames})")
+            }
+            appendLine("Обработано кадров: ${enhanceStats.framesDrawn}")
+        }
+        appendLine("Эффекты плеера: " + when (attachedEffectsKind) {
+            VideoEffectsKind.NONE -> "нет"
+            VideoEffectsKind.SHARPEN -> "резкость"
+            VideoEffectsKind.ENHANCE -> "улучшение"
+        })
+        // Counters of the renderer itself; whether the effects path fills them the same way as the
+        // direct one is not known, hence the separate sum from the analytics callback next to them.
+        val counters = player.videoDecoderCounters
+        if (counters != null) {
+            counters.ensureUpdated()
+            appendLine(
+                "Кадры: показано ${counters.renderedOutputBufferCount}, пропущено ${counters.droppedBufferCount} " +
+                    "(подряд до ${counters.maxConsecutiveDroppedBufferCount}), по событиям плеера $droppedVideoFrames"
+            )
+            if (counters.videoFrameProcessingOffsetCount > 0) {
+                val averageMs = counters.totalVideoFrameProcessingOffsetUs / counters.videoFrameProcessingOffsetCount / 1000f
+                appendLine("Запас до показа кадра: в среднем ${"%.1f".format(averageMs)} мс")
+            }
+        } else {
+            appendLine("Кадры: пропущено по событиям плеера $droppedVideoFrames")
+        }
+        append(batteryDiagnostics())
+    }
 
     fun retry() {
         _state.update { it.copy(error = null) }

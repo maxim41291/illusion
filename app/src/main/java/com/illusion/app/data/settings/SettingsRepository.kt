@@ -34,8 +34,9 @@ class SettingsRepository(private val context: Context) {
         val DEFAULT_SORT_ORDER = stringPreferencesKey("default_sort_order")
         val SHARPEN_ENABLED = booleanPreferencesKey("player_sharpen_enabled")
         val SHARPEN_AMOUNT = floatPreferencesKey("player_sharpen_amount")
+        val OLD_VIDEO_ENHANCE_ENABLED = booleanPreferencesKey("player_old_video_enhance_enabled")
+        val OLD_VIDEO_ENHANCE_CARTOON = booleanPreferencesKey("player_old_video_enhance_cartoon")
         val SEEK_DURATION_SECONDS = intPreferencesKey("player_seek_duration_seconds")
-        val POSTER_CACHING_ENABLED = booleanPreferencesKey("poster_caching_enabled")
         val IMAGE_CACHE_LIMIT_MB = intPreferencesKey("image_cache_limit_mb")
         val DOWNLOADS_FOLDER_URI = stringPreferencesKey("downloads_folder_uri")
         val UI_MODE = stringPreferencesKey("ui_mode")
@@ -85,6 +86,20 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit { it[Keys.SHARPEN_ENABLED] = value }
     }
 
+    /** Experimental 2x "old video" upscaler in the player ([com.illusion.app.ui.player.OldVideoEnhanceEffect]) - off by default; which videos actually get it is decided in PlayerViewModel. */
+    val oldVideoEnhanceEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.OLD_VIDEO_ENHANCE_ENABLED] ?: false }
+
+    /** The upscaler's variant for drawn animation - cleaner fills, crisper and darker lines. Read by the shader per frame. */
+    val oldVideoEnhanceCartoon: Flow<Boolean> = context.dataStore.data.map { it[Keys.OLD_VIDEO_ENHANCE_CARTOON] ?: false }
+
+    suspend fun setOldVideoEnhanceCartoon(value: Boolean) {
+        context.dataStore.edit { it[Keys.OLD_VIDEO_ENHANCE_CARTOON] = value }
+    }
+
+    suspend fun setOldVideoEnhanceEnabled(value: Boolean) {
+        context.dataStore.edit { it[Keys.OLD_VIDEO_ENHANCE_ENABLED] = value }
+    }
+
     /** Intensity of the GPU sharpen shader's unsharp-mask kernel - see [com.illusion.app.ui.player.SharpenEffect]'s own `amount` param. */
     val sharpenAmount: Flow<Float> = context.dataStore.data.map { it[Keys.SHARPEN_AMOUNT] ?: SHARPEN_AMOUNT_DEFAULT }
 
@@ -103,11 +118,6 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setDefaultSortOrder(order: SortOrder) {
         context.dataStore.edit { it[Keys.DEFAULT_SORT_ORDER] = order.name }
-    }
-
-    /** No UI toggle any more (Settings > Cache dropped it for a plain "clear" action) - kept readable-only since PosterCacheSettings/LibraryScanWorker still gate on it and always see the default. */
-    val posterCachingEnabled: Flow<Boolean> = context.dataStore.data.map {
-        it[Keys.POSTER_CACHING_ENABLED] ?: true
     }
 
     /** Ceiling for the poster/fanart disk cache, in MB - read once at process start (IllusionApplication.newImageLoader() is a synchronous Coil factory, not a suspend function), so a change here only takes effect after the app restarts. Exposed for users with limited device storage who'd rather cap this than let it grow toward the default 1GB. */
@@ -434,8 +444,9 @@ class SettingsRepository(private val context: Context) {
             it.remove(Keys.DEFAULT_SORT_ORDER)
             it.remove(Keys.SHARPEN_ENABLED)
             it.remove(Keys.SHARPEN_AMOUNT)
+            it.remove(Keys.OLD_VIDEO_ENHANCE_ENABLED)
+            it.remove(Keys.OLD_VIDEO_ENHANCE_CARTOON)
             it.remove(Keys.SEEK_DURATION_SECONDS)
-            it.remove(Keys.POSTER_CACHING_ENABLED)
             it.remove(Keys.IMAGE_CACHE_LIMIT_MB)
             it.remove(Keys.DOWNLOADS_FOLDER_URI)
             it.remove(Keys.UI_MODE)

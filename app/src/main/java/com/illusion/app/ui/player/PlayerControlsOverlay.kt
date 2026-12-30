@@ -1,6 +1,11 @@
 package com.illusion.app.ui.player
 
 import androidx.compose.animation.AnimatedVisibility
+import kotlinx.coroutines.launch
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -38,6 +43,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -59,6 +65,9 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.BlurOff
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Cast
@@ -157,10 +166,12 @@ fun TopGradientBar(
     onOpenSettings: () -> Unit,
     onOpenCast: () -> Unit,
     isCasting: Boolean,
-    sharpenEnabled: Boolean,
+    // 0 off, 1 sharpen, 2 upscaler, 3 upscaler for drawn animation - see PlayerViewModel.pictureMode.
+    pictureMode: Int,
+    upscalerAvailable: Boolean,
+    onPictureModeChange: (Int) -> Unit,
     decoderMode: com.illusion.app.domain.model.DecoderMode,
     onDecoderModeChange: (com.illusion.app.domain.model.DecoderMode) -> Unit,
-    onToggleSharpen: () -> Unit,
     sleepTimerRemainingMs: Long?,
     onSetSleepTimer: (Long) -> Unit,
     onCancelSleepTimer: () -> Unit,
@@ -229,24 +240,46 @@ fun TopGradientBar(
                 )
             }
             Spacer(Modifier.width(if (compact) 0.dp else 10.dp))
-            // Quick on/off next to the subtitles button, deliberately without the settings panel's
-            // "this permanently locks aspect-ratio cycling" confirmation dialog - the whole point is a
-            // fast, low-friction A/B look at the sharpened vs. unsharpened picture. Anyone who does hit
-            // that consequence gets told about it right when it's actually relevant, via the aspect-
-            // ratio-blocked dialog (see PlayerScreen's cycleResizeMode()).
-            val sharpenSource = remember { MutableInteractionSource() }
-            IconButton(onClick = onToggleSharpen, interactionSource = sharpenSource, modifier = Modifier.focusHighlight(sharpenSource, color = Color.White)) {
-                // Was a fixed AutoFixHigh glyph (a generic magic-wand "auto enhance" icon, easy to
-                // mistake for some other automatic/AI feature) regardless of state, only the tint
-                // color changed; then a BlurOn/BlurOff pair, so the icon itself - not just its
-                // color - shows what tapping it does right now. BlurOn/BlurOff (a plain dotted square when off) didn't read as "sharpness" at all
-                // on-device - now Deblur (dots resolving into a sharp edge) while it's on, tinted with
-                // the accent, and the plainly-blurred BlurOn glyph while it's off.
-                Crossfade(targetState = sharpenEnabled, animationSpec = tween(com.illusion.app.ui.common.economicalDurationMs(300)), label = "sharpenIcon") { enabled ->
-                    Icon(
-                        if (enabled) Icons.Default.Deblur else Icons.Default.BlurOn,
-                        contentDescription = stringResource(R.string.player_sharpen_quick_toggle),
-                        tint = if (enabled) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.85f)
+            // One picture button, four modes. Was a one-tap cycle - the owner expected a list that
+            // shows every mode at once, with the selection sliding between rows. The menu stays open
+            // for a moment after a choice so that slide is actually seen.
+            var pictureMenuExpanded by remember { mutableStateOf(false) }
+            var pickedPictureMode by remember { mutableStateOf<Int?>(null) }
+            val pictureMenuScope = androidx.compose.runtime.rememberCoroutineScope()
+            Box {
+                val sharpenSource = remember { MutableInteractionSource() }
+                IconButton(
+                    onClick = { pickedPictureMode = null; pictureMenuExpanded = true },
+                    interactionSource = sharpenSource,
+                    modifier = Modifier.focusHighlight(sharpenSource, color = Color.White)
+                ) {
+                    androidx.compose.animation.AnimatedContent(
+                        targetState = pictureMode,
+                        transitionSpec = {
+                            (androidx.compose.animation.scaleIn(initialScale = 0.5f) + fadeIn())
+                                .togetherWith(androidx.compose.animation.scaleOut(targetScale = 0.5f) + fadeOut())
+                        },
+                        label = "pictureModeIcon"
+                    ) { mode ->
+                        Icon(
+                            pictureModeIcon(mode),
+                            contentDescription = stringResource(R.string.player_sharpen_quick_toggle),
+                            tint = if (mode != 0) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.85f)
+                        )
+                    }
+                }
+                DropdownMenu(expanded = pictureMenuExpanded, onDismissRequest = { pictureMenuExpanded = false }, shape = MenuShape) {
+                    PictureModeMenu(
+                        current = pickedPictureMode ?: pictureMode,
+                        upscalerAvailable = upscalerAvailable,
+                        onPick = { mode ->
+                            pickedPictureMode = mode
+                            onPictureModeChange(mode)
+                            pictureMenuScope.launch {
+                                kotlinx.coroutines.delay(450)
+                                pictureMenuExpanded = false
+                            }
+                        }
                     )
                 }
             }
@@ -318,7 +351,7 @@ fun TopGradientBar(
             // tint whenever the mode is NOT Авто, so a forced decoder is visible at a glance without
             // opening anything.
             var decoderMenuExpanded by remember { mutableStateOf(false) }
-            val anyMenuOpen = sleepTimerMenuExpanded || decoderMenuExpanded
+            val anyMenuOpen = sleepTimerMenuExpanded || decoderMenuExpanded || pictureMenuExpanded
             DisposableEffect(anyMenuOpen) {
                 onMenuOpenChange(anyMenuOpen)
                 onDispose { if (anyMenuOpen) onMenuOpenChange(false) }
@@ -783,6 +816,12 @@ fun PlayerSettingsPanel(
     sharpenAmount: Float,
     onSharpenAmountChange: (Float) -> Unit,
     onResetSharpenAmount: () -> Unit,
+    oldVideoEnhanceEnabled: Boolean,
+    onOldVideoEnhanceEnabledChange: (Boolean) -> Unit,
+    oldVideoEnhanceCartoon: Boolean,
+    onOldVideoEnhanceCartoonChange: (Boolean) -> Unit,
+    oldVideoEnhanceCompare: Boolean,
+    onOldVideoEnhanceCompareChange: (Boolean) -> Unit,
     subtitleTextColor: Int,
     onSubtitleTextColorChange: (Int) -> Unit,
     subtitleBackgroundOpacity: Int,
@@ -860,7 +899,6 @@ fun PlayerSettingsPanel(
                             (event.key == Key.DirectionDown || event.key == Key.DirectionUp)
                     }
                     .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .verticalScroll(rememberScrollState())
                     .padding(20.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -895,6 +933,26 @@ fun PlayerSettingsPanel(
                     }
                 }
 
+                // Was one long scroll of nine sections - in landscape the wanted one was a long way
+                // down. Four tabs instead; the sections inside a tab start open, since a tab now
+                // holds two or three of them rather than all nine.
+                // A pager, so the tabs also change by swiping the panel sideways (asked for right
+                // after the tabs appeared); the strip's highlight follows the finger.
+                val panelPager = androidx.compose.foundation.pager.rememberPagerState { 4 }
+                val panelTabScope = androidx.compose.runtime.rememberCoroutineScope()
+                PanelTabs(
+                    selected = panelPager.targetPage,
+                    position = { panelPager.currentPage + panelPager.currentPageOffsetFraction },
+                    onSelect = { panelTabScope.launch { panelPager.animateScrollToPage(it) } }
+                )
+                androidx.compose.foundation.pager.HorizontalPager(
+                    state = panelPager,
+                    pageSpacing = 20.dp,
+                    verticalAlignment = Alignment.Top,
+                    modifier = Modifier.weight(1f)
+                ) { shownTab ->
+                Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                if (shownTab == PANEL_TAB_PLAYBACK) {
                 CollapsiblePanelSection(stringResource(R.string.player_settings_section_speed)) {
                 // Was a FlowRow of intrinsically-sized chips - they wrapped 3+3 at uneven widths
                 // with "2.0x" hanging alone. A fixed two-row grid of equal cells instead.
@@ -927,6 +985,8 @@ fun PlayerSettingsPanel(
                 }
                 }
 
+                }
+                if (shownTab == PANEL_TAB_SUBTITLES) {
                 CollapsiblePanelSection(stringResource(R.string.player_settings_section_subtitles)) {
                 Text(
                     stringResource(R.string.player_subtitle_color),
@@ -977,6 +1037,8 @@ fun PlayerSettingsPanel(
                 PanelResetButton(stringResource(R.string.player_subtitle_style_reset), onResetSubtitleStyle)
                 }
 
+                }
+                if (shownTab == PANEL_TAB_PLAYBACK) {
                 // Entirely touch-gesture concepts (double-tap/swipe/hold-to-seek, and the seek
                 // duration slider that only ever feeds those gestures - there's no D-pad-triggered
                 // rewind/fast-forward anywhere in this app to apply it to either) - meaningless
@@ -1011,6 +1073,8 @@ fun PlayerSettingsPanel(
                 }
                 }
 
+                }
+                if (shownTab == PANEL_TAB_PICTURE) {
                 CollapsiblePanelSection(stringResource(R.string.player_settings_section_image)) {
                 // Economical performance mode already force-disables the actual shader
                 // (PlayerViewModel's own sharpenEnabled collector - see PerformanceMode's own
@@ -1061,6 +1125,42 @@ fun PlayerSettingsPanel(
                     )
                     PanelResetButton(stringResource(R.string.player_sharpen_amount_reset), onResetSharpenAmount)
                 }
+                // Same rule as the sharpen switch above: the economical profile keeps the effect
+                // off whatever this says, so the switch is disabled rather than left to do nothing.
+                // Whether the CURRENT video gets it at all (SD only, not HDR, platform decoder) is
+                // not known here - the video-info section says so, with the reason.
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                ) {
+                    Text(stringResource(R.string.player_old_video_enhance_toggle), color = Color.White, modifier = Modifier.weight(1f))
+                    com.illusion.app.ui.common.TvAwareSwitch(
+                        checked = oldVideoEnhanceEnabled,
+                        enabled = !sharpenDisabledByPerformanceMode,
+                        onCheckedChange = onOldVideoEnhanceEnabledChange
+                    )
+                }
+                Text(
+                    stringResource(
+                        if (sharpenDisabledByPerformanceMode) R.string.player_sharpen_disabled_by_performance_mode
+                        else R.string.player_old_video_enhance_hint
+                    ),
+                    color = Color.White.copy(alpha = 0.7f),
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.player_old_video_enhance_cartoon), color = Color.White, modifier = Modifier.weight(1f))
+                    com.illusion.app.ui.common.TvAwareSwitch(
+                        checked = oldVideoEnhanceCartoon,
+                        enabled = oldVideoEnhanceEnabled && !sharpenDisabledByPerformanceMode,
+                        onCheckedChange = onOldVideoEnhanceCartoonChange
+                    )
+                }
+                Text(
+                    stringResource(R.string.player_old_video_enhance_cartoon_hint),
+                    color = Color.White.copy(alpha = 0.7f),
+                    style = MaterialTheme.typography.bodySmall
+                )
                 }
 
                 // Sits right above the video-info section, which is where the resulting decoder
@@ -1102,10 +1202,29 @@ fun PlayerSettingsPanel(
                 // The section itself is collapsed by default (CollapsiblePanelSection), which
                 // already gates visibility - an inner switch on top of that was a redundant second
                 // gate the user had to also flip after expanding the section.
-                CollapsiblePanelSection(stringResource(R.string.player_settings_section_technical)) {
+                // Developer aids, kept apart from the viewer's own controls.
+                CollapsiblePanelSection(stringResource(R.string.player_settings_section_debug), initiallyExpanded = false) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.player_old_video_enhance_compare), color = Color.White, modifier = Modifier.weight(1f))
+                    com.illusion.app.ui.common.TvAwareSwitch(
+                        checked = oldVideoEnhanceCompare,
+                        enabled = oldVideoEnhanceEnabled,
+                        onCheckedChange = onOldVideoEnhanceCompareChange
+                    )
+                }
+                Text(
+                    stringResource(R.string.player_old_video_enhance_compare_hint),
+                    color = Color.White.copy(alpha = 0.7f),
+                    style = MaterialTheme.typography.bodySmall
+                )
+                }
+
+                CollapsiblePanelSection(stringResource(R.string.player_settings_section_technical), initiallyExpanded = false) {
                 Text(videoFormatSummary, color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall)
                 }
 
+                }
+                if (shownTab == PANEL_TAB_MARKERS) {
                 if (canMarkIntro) {
                     PanelSectionLabel(stringResource(R.string.player_settings_section_intro))
                     if (introMarkedEndMs != null) {
@@ -1115,7 +1234,7 @@ fun PlayerSettingsPanel(
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    MarkerActionsRow {
                         TextButton(onClick = onMarkIntroEnd) {
                             Text(stringResource(R.string.player_mark_intro_end))
                         }
@@ -1148,7 +1267,7 @@ fun PlayerSettingsPanel(
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    MarkerActionsRow {
                         TextButton(onClick = onMarkCreditsStart) {
                             Text(stringResource(R.string.player_mark_credits_start))
                         }
@@ -1179,7 +1298,7 @@ fun PlayerSettingsPanel(
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                MarkerActionsRow {
                     TextButton(onClick = onMarkPostCreditsStart) {
                         Text(stringResource(R.string.player_mark_post_credits))
                     }
@@ -1201,6 +1320,9 @@ fun PlayerSettingsPanel(
                         color = Color.White.copy(alpha = 0.7f),
                         style = MaterialTheme.typography.bodySmall
                     )
+                }
+                }
+                }
                 }
             }
         }
@@ -1299,8 +1421,8 @@ private fun PanelSectionLabel(text: String) {
  * opened, most of it for settings someone sets once and never touches again. Collapsed by
  * default; a chevron marks which way it folds. */
 @Composable
-private fun CollapsiblePanelSection(text: String, content: @Composable ColumnScope.() -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
+private fun CollapsiblePanelSection(text: String, initiallyExpanded: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
+    var expanded by remember { mutableStateOf(initiallyExpanded) }
     HorizontalDivider(color = Color.White.copy(alpha = 0.15f), modifier = Modifier.padding(top = 12.dp, bottom = 2.dp))
     val headerSource = remember { MutableInteractionSource() }
     Row(
@@ -1353,3 +1475,168 @@ private fun decoderModeLabel(mode: com.illusion.app.domain.model.DecoderMode): S
     com.illusion.app.domain.model.DecoderMode.SOFTWARE -> stringResource(R.string.decoder_mode_software)
 }
 
+
+private fun pictureModeIcon(mode: Int) = when (mode) {
+    1 -> Icons.Default.Deblur
+    2 -> Icons.Default.AutoFixHigh
+    3 -> Icons.Default.Palette
+    else -> Icons.Default.BlurOn
+}
+
+/**
+ * The picture button's list: every mode with a line saying what it does, and a highlight that
+ * slides to the chosen row instead of jumping. Rows are a fixed height so the highlight's offset
+ * is just row index times height.
+ */
+@Composable
+private fun PictureModeMenu(current: Int, upscalerAvailable: Boolean, onPick: (Int) -> Unit) {
+    val rowHeight = 72.dp
+    val titles = listOf(
+        R.string.player_picture_menu_off,
+        R.string.player_picture_menu_sharpen,
+        R.string.player_picture_menu_enhance,
+        R.string.player_picture_menu_cartoon
+    )
+    val hints = listOf(
+        R.string.player_picture_menu_off_hint,
+        R.string.player_picture_menu_sharpen_hint,
+        R.string.player_picture_menu_enhance_hint,
+        R.string.player_picture_menu_cartoon_hint
+    )
+    val highlightOffset by animateDpAsState(
+        targetValue = rowHeight * current,
+        animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.7f, stiffness = 300f),
+        label = "pictureModeHighlight"
+    )
+    Box(modifier = Modifier.width(290.dp).padding(horizontal = 8.dp)) {
+        Box(
+            modifier = Modifier
+                .padding(top = highlightOffset)
+                .fillMaxWidth()
+                .height(rowHeight)
+                .padding(vertical = 2.dp)
+                .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
+        )
+        Column {
+            titles.forEachIndexed { mode, title ->
+                val available = mode < 2 || upscalerAvailable
+                val selected = mode == current
+                val tint by androidx.compose.animation.animateColorAsState(
+                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    label = "pictureModeTint"
+                )
+                val iconScale by androidx.compose.animation.core.animateFloatAsState(
+                    targetValue = if (selected) 1.2f else 1f,
+                    animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.45f, stiffness = 400f),
+                    label = "pictureModeIconScale"
+                )
+                val rowSource = remember { MutableInteractionSource() }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(rowHeight)
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+                        .focusHighlight(rowSource)
+                        .clickable(enabled = available, interactionSource = rowSource, indication = androidx.compose.foundation.LocalIndication.current) { onPick(mode) }
+                        .padding(horizontal = 12.dp)
+                        .graphicsLayer { alpha = if (available) 1f else 0.4f }
+                ) {
+                    Icon(
+                        pictureModeIcon(mode),
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.graphicsLayer { scaleX = iconScale; scaleY = iconScale }
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(stringResource(title), style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            stringResource(if (available) hints[mode] else R.string.player_picture_menu_unavailable),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = selected,
+                        enter = androidx.compose.animation.scaleIn() + fadeIn(),
+                        exit = androidx.compose.animation.scaleOut() + fadeOut()
+                    ) {
+                        Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * A manual marker's "mark" and "clear" buttons. Was a plain Row: in the narrow landscape panel the
+ * first button took the whole width and the second was squeezed into a one-letter-wide column,
+ * its label running down the screen (seen on-device). Wraps to a second line instead.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun MarkerActionsRow(content: @Composable () -> Unit) {
+    androidx.compose.foundation.layout.FlowRow { content() }
+}
+
+private const val PANEL_TAB_PICTURE = 0
+private const val PANEL_TAB_PLAYBACK = 1
+private const val PANEL_TAB_SUBTITLES = 2
+private const val PANEL_TAB_MARKERS = 3
+
+/** The settings panel's tab strip: icon over a one-word label, with a highlight that slides to the
+ * chosen tab (same motion as the picture-mode list). */
+@Composable
+private fun PanelTabs(selected: Int, position: () -> Float, onSelect: (Int) -> Unit) {
+    val tabs = listOf(
+        Icons.Default.Image to R.string.player_settings_tab_picture,
+        Icons.Default.Speed to R.string.player_settings_tab_playback,
+        Icons.Default.Subtitles to R.string.player_settings_tab_subtitles,
+        Icons.Default.Bookmark to R.string.player_settings_tab_markers
+    )
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp, bottom = 4.dp)
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+            .background(Color.White.copy(alpha = 0.06f))
+            .padding(4.dp)
+    ) {
+        val tabWidth = maxWidth / tabs.size
+        Box(
+            modifier = Modifier
+                .offset { androidx.compose.ui.unit.IntOffset((tabWidth.toPx() * position()).roundToInt(), 0) }
+                .width(tabWidth)
+                .height(52.dp)
+                .clip(shape)
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
+        )
+        Row {
+            tabs.forEachIndexed { index, (icon, label) ->
+                val tint by androidx.compose.animation.animateColorAsState(
+                    if (index == selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.7f),
+                    label = "panelTabTint"
+                )
+                val tabSource = remember { MutableInteractionSource() }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .width(tabWidth)
+                        .height(52.dp)
+                        .clip(shape)
+                        .focusHighlight(tabSource, color = Color.White)
+                        .clickable(interactionSource = tabSource, indication = null) { onSelect(index) }
+                ) {
+                    Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                    Text(stringResource(label), color = tint, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+            }
+        }
+    }
+}

@@ -21,7 +21,7 @@
     <string name="decoder_mode_software">Программный — надёжнее</string>
     <string name="player_decoder_button">Декодер</string>
     <string name="player_settings_section_decoder">Декодер</string>
-    <string name="player_decoder_hint">Если картинка рассыпается или зеленеет — попробуйте программный</string>
+    <string name="player_decoder_hint">Чем телефон раскодирует видео. «Авто» подходит почти всегда. Если картинка рассыпается на квадраты или зеленеет — выберите «Программный»: он надёжнее, но сильнее расходует батарею</string>
     <string name="settings_update_check_interval">Автопроверка обновлений</string>
     <string name="settings_install_permission">Установка обновлений</string>
     <string name="settings_install_permission_granted">Разрешено. Обновления ставятся прямо из приложения</string>
@@ -456,7 +456,9 @@
 
     <string name="player_buffering">Буферизация</string>
     <string name="player_sharpen_on_label">Резкость включена</string>
-    <string name="player_sharpen_off_label">Резкость выключена</string>
+    <string name="player_sharpen_off_label">Обработка выключена</string>
+    <string name="player_picture_mode_enhance">Улучшение видео</string>
+    <string name="player_picture_mode_cartoon">Улучшение: мультфильм</string>
 
     <string name="settings_update_source">Источник обновлений</string>
     <string name="settings_update_source_hint">GitHub — нужен интернет. Локально — читает манифест с NAS по SMB</string>
@@ -538,11 +540,18 @@
     <string name="player_track_off">Выключено</string>
     <string name="player_audio_tracks_title">Аудиодорожка</string>
     <string name="player_subtitles_title">Субтитры</string>
-    <string name="player_sharpen_toggle">Резкость (GPU)</string>
+    <string name="player_sharpen_toggle">Резкость</string>
     <string name="player_sharpen_disabled_by_performance_mode">Недоступно в экономичном режиме производительности (Настройки → Производительность)</string>
     <string name="player_sharpen_amount">Интенсивность: %1$d%%</string>
     <string name="player_sharpen_amount_reset">Сбросить по умолчанию</string>
     <string name="player_sharpen_quick_toggle">Резкость</string>
+    <string name="player_old_video_enhance_toggle">Улучшение видео низкого разрешения</string>
+    <string name="player_old_video_enhance_hint">Удваивает разрешение картинки (из 720p делает 1440p) и сглаживает «лесенку» на контурах — старые сериалы и фильмы выглядят чище. Новых деталей не добавляет. Работает для видео до 720p; для HDR и части старых файлов (DivX, XviD) недоступно</string>
+    <string name="player_old_video_enhance_cartoon">Режим для мультфильмов</string>
+    <string name="player_old_video_enhance_cartoon_hint">Убирает шум на ровных заливках, делает линии обводки чётче и темнее. Для рисованной анимации; обычное кино в этом режиме выглядит «пластиковым»</string>
+    <string name="player_old_video_enhance_compare">Сравнение с исходным видео</string>
+    <string name="player_settings_section_debug">Отладка</string>
+    <string name="player_old_video_enhance_compare_hint">Делит экран линией: слева картинка с улучшением, справа — без него. Линию можно двигать пальцем. Нужно только чтобы оценить разницу; работает при включённом улучшении</string>
     <string name="player_settings_section_technical">Информация о видео</string>
     <string name="player_settings_section_subtitles">Оформление субтитров</string>
     <string name="player_subtitle_color">Цвет текста</string>
@@ -555,7 +564,7 @@
     <string name="player_swipe_seek">Свайпом</string>
     <string name="player_hold_to_seek">Удержанием</string>
     <string name="player_mark_intro_end">Отметить конец заставки</string>
-    <string name="player_mark_intro_end_hint">Применится ко всем сериям этого сезона</string>
+    <string name="player_mark_intro_end_hint">Перемотайте на момент, где заставка заканчивается, и нажмите. После этого в начале каждой серии сезона появится кнопка пропуска заставки</string>
     <string name="player_intro_marked_at">Заставка отмечена: 0:00–%1$s</string>
     <string name="player_clear_intro_markers">Сбросить</string>
     <string name="player_back">Назад</string>
@@ -613,7 +622,7 @@
     <string name="player_mark_post_credits">Отметить сцену после титров</string>
     <string name="player_clear_post_credits">Убрать отметки</string>
     <string name="player_post_credits_marked_at">Отмечено: %1$s</string>
-    <string name="player_mark_post_credits_hint">Откройте момент, где начинается сцена после титров, и нажмите. Во время титров появится кнопка перехода к ней, а переход к следующему файлу до неё не сработает.</string>
+    <string name="player_mark_post_credits_hint">Перемотайте на начало сцены после титров и нажмите. Во время титров появится кнопка перехода к этой сцене, а следующая серия не включится сама, пока сцена впереди</string>
     <string name="player_skip_to_post_credits">К сцене после титров</string>
     <string name="player_cast_error_no_item">Нечего транслировать</string>
     <string name="player_cast_error_no_network">Нет подключения к локальной сети</string>
@@ -633,7 +642,7 @@
     <string name="player_skip_credits">Следующая серия</string>
     <string name="player_settings_section_credits">Титры</string>
     <string name="player_mark_credits_start">Отметить начало титров</string>
-    <string name="player_mark_credits_start_hint">Применится ко всем сериям этого сезона</string>
+    <string name="player_mark_credits_start_hint">Перемотайте на момент, где начинаются титры, и нажмите. С этого места в каждой серии сезона будет появляться кнопка перехода к следующей серии</string>
     <string name="player_credits_marked_at">Титры отмечены с %1$s</string>
     <string name="player_clear_outro_marker">Сбросить</string>
     <string name="player_sleep_timer_button">Таймер сна</string>
@@ -738,4 +747,17 @@
     <string name="addmedia_back">Назад</string>
     <string name="addmedia_upload_cancel">Отменить загрузку</string>
     <string name="addmedia_verifying">Проверка уже загруженной части…</string>
+    <string name="player_picture_menu_off">Выключено</string>
+    <string name="player_picture_menu_off_hint">Видео показывается без обработки</string>
+    <string name="player_picture_menu_sharpen">Резкость</string>
+    <string name="player_picture_menu_sharpen_hint">Делает контуры чётче. Для любого видео</string>
+    <string name="player_picture_menu_enhance">Улучшение</string>
+    <string name="player_picture_menu_enhance_hint">Удваивает разрешение и сглаживает «лесенку» на контурах</string>
+    <string name="player_picture_menu_cartoon">Мультфильм</string>
+    <string name="player_picture_menu_cartoon_hint">То же, плюс чистые заливки и тёмная обводка</string>
+    <string name="player_picture_menu_unavailable">Только для видео до 720p без HDR</string>
+    <string name="player_settings_tab_picture">Картинка</string>
+    <string name="player_settings_tab_playback">Просмотр</string>
+    <string name="player_settings_tab_subtitles">Субтитры</string>
+    <string name="player_settings_tab_markers">Отметки</string>
 </resources>

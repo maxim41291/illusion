@@ -10,8 +10,6 @@ import coil3.request.crossfade
 import okio.Path.Companion.toOkioPath
 import com.illusion.app.data.backup.BackupManager
 import com.illusion.app.data.crash.CrashReporter
-import com.illusion.app.data.image.PosterCacheSettings
-import com.illusion.app.data.image.PosterCachePolicyInterceptor
 import com.illusion.app.data.image.SmbImageConnectionPool
 import com.illusion.app.data.image.SmbImageFetcher
 import com.illusion.app.data.local.AppDatabase
@@ -122,9 +120,6 @@ class IllusionApplication : Application(), Configuration.Provider, SingletonImag
         applyPersistedThemeMode()
         settingsRepository.keepThemeModeSnapshotFresh(applicationScope)
         CrashReporter.install(this)
-        applicationScope.launch {
-            settingsRepository.posterCachingEnabled.collect { PosterCacheSettings.cachingEnabled = it }
-        }
         // Backs PlayerViewModel.createPlayer()'s synchronous LoadControl read - see
         // SettingsRepository.playerBufferSizeSnapshot's own KDoc for why this needs to run early
         // and keep running for the whole process lifetime, not just once.
@@ -255,7 +250,6 @@ class IllusionApplication : Application(), Configuration.Provider, SingletonImag
             }
             .components {
                 add(SmbImageFetcher.Factory(smbImagePool))
-                add(PosterCachePolicyInterceptor())
             }
             // Coil's own default disk cache caps at 250MB regardless of how much free space the
             // device actually has - confirmed on-device this library's posters+fanarts alone

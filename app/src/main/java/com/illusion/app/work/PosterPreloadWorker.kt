@@ -37,8 +37,8 @@ class PosterPreloadWorker(
         val fanartModels = items.mapNotNull { SmbImageUri.resolve(it.sourceId, it.fanartPath) }
             .distinct().map { it to fanartLoader }
         // Episode screenshots (episodeThumbModel) used to be missing here entirely - Coil still
-        // cached them normally once actually viewed (same smb-image:// pipeline, same
-        // PosterCachePolicyInterceptor as posters/fanarts), but never pre-warmed like every other
+        // cached them normally once actually viewed (same smb-image:// pipeline
+        // as posters/fanarts), but never pre-warmed like every other
         // image in the library, so the first visit to any season's episode list always paid a live
         // SMB fetch per thumbnail - felt uncached by comparison even though it technically wasn't.
         // Shares the poster loader/cache, not fanart's - comparable small-thumbnail size, not a
@@ -86,8 +86,7 @@ class PosterPreloadWorker(
 
     /**
      * Whether [model]'s bytes are already in [imageLoader]'s disk cache. The key is the model's own
-     * string form: PosterCachePolicyInterceptor sets `data.toString()` and SmbImageFetcher falls
-     * back to `uri.toString()` for `smb-image://`, and Coil's network fetcher keys an http(s)
+     * string form: SmbImageFetcher keys `smb-image://` by `uri.toString()`, and Coil's network fetcher keys an http(s)
      * poster by its URL. A wrong guess here only means the image is requested like before.
      */
     private fun isOnDisk(imageLoader: ImageLoader, model: Any): Boolean = runCatching {

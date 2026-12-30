@@ -17,7 +17,9 @@ internal fun buildVideoFormatSummary(
     videoDecoderName: String?,
     audioDecoderName: String?,
     audioTracks: List<TrackOption>,
-    subtitleTracks: List<TrackOption>
+    subtitleTracks: List<TrackOption>,
+    /** Ready-made block about the experimental upscaler (PlayerViewModel.enhanceDiagnostics) - it lives there because only the view model knows why a video did or did not get it. */
+    enhanceDiagnostics: String
 ): String {
     val format = player.videoFormat
     val audio = player.audioFormat
@@ -81,6 +83,9 @@ internal fun buildVideoFormatSummary(
                 )
             }
         }
+
+        appendLine()
+        appendLine(enhanceDiagnostics)
 
         if (audio != null) {
             appendLine()

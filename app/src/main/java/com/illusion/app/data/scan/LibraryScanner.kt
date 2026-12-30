@@ -235,9 +235,8 @@ class LibraryScanner(
                         // are still committed one by one, so resuming works as described above.
                         if (item != before) libraryRepository.upsertAll(listOf(item))
                         // Throttled like discovery above - each report is a WorkManager DB write.
-                        // The last file always reports, so the screen ends on the full count.
                         val count = indexed.incrementAndGet()
-                        if (count % FILE_DISCOVERY_PROGRESS_STEP == 0 || count == videoFiles.size) {
+                        if (count % FILE_DISCOVERY_PROGRESS_STEP == 0) {
                             onProgress(
                                 ScanProgress(
                                     sourceIndex = sourceIndex,
@@ -251,6 +250,20 @@ class LibraryScanner(
                         item
                     }
                 }.awaitAll()
+            }
+            // The full count is reported here, after every worker is done, not from inside them:
+            // the reports race each other, and a slower "3180" landing after the final "3193"
+            // left the screen a few files short of the total.
+            if (videoFiles.isNotEmpty()) {
+                onProgress(
+                    ScanProgress(
+                        sourceIndex = sourceIndex,
+                        sourceCount = sourceCount,
+                        currentSourceName = source.displayName,
+                        filesScanned = videoFiles.size,
+                        filesTotal = videoFiles.size
+                    )
+                )
             }
             // By stableId, not by path: a moved or renamed file keeps its id and only changes path,
             // and judged by path its row - just rewritten above with the new path - was deleted

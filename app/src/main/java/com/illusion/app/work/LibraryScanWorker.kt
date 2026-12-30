@@ -52,9 +52,7 @@ class LibraryScanWorker(
             )
             return Result.failure(workDataOf(KEY_ERROR to message))
         }
-        if (settingsRepository.posterCachingEnabled.first()) {
-            WorkScheduler.enqueuePosterPreload(applicationContext)
-        }
+        WorkScheduler.enqueuePosterPreload(applicationContext)
         val partialErrorMessage = result.sourceErrors
             .takeIf { it.isNotEmpty() }
             ?.joinToString("; ") { "${it.sourceName}: ${it.message}" }
