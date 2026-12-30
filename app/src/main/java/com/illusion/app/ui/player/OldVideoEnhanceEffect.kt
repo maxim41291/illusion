@@ -48,7 +48,7 @@ class OldVideoEnhanceStats {
  *
  * All three providers are read on every drawn frame (same reason as [SharpenEffect]'s
  * amountProvider - the effect LIST of a live player must never change, see its KDoc):
- * [modeProvider] 0 = plain bilinear for the whole frame, 1 = enhanced, 2 = enhanced for drawn animation; [splitProvider] 0..1 is
+ * [modeProvider] 0 = plain bilinear for the whole frame, 1 = enhanced, 2 = enhanced for drawn animation, 3 = plain sharpen at [sharpenAmountProvider] strength; [splitProvider] 0..1 is
  * where the enhanced part ends, counted from the left edge (1 = whole frame, 0.5 = the half-screen
  * comparison: left enhanced, right exactly the bilinear sample); [sharpnessProvider] 0..1.
  *
@@ -62,10 +62,11 @@ class OldVideoEnhanceEffect(
     private val stats: OldVideoEnhanceStats,
     private val modeProvider: () -> Int,
     private val splitProvider: () -> Float,
-    private val sharpnessProvider: () -> Float
+    private val sharpnessProvider: () -> Float,
+    private val sharpenAmountProvider: () -> Float = { 0f }
 ) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
-        OldVideoEnhanceShaderProgram(useHdr, stats, modeProvider, splitProvider, sharpnessProvider)
+        OldVideoEnhanceShaderProgram(useHdr, stats, modeProvider, splitProvider, sharpnessProvider, sharpenAmountProvider)
 }
 
 /** One frame in this many is timed with glFinish() around it - see [OldVideoEnhanceShaderProgram.drawFrame]. */
@@ -77,7 +78,8 @@ private class OldVideoEnhanceShaderProgram(
     private val stats: OldVideoEnhanceStats,
     private val modeProvider: () -> Int,
     private val splitProvider: () -> Float,
-    private val sharpnessProvider: () -> Float
+    private val sharpnessProvider: () -> Float,
+    private val sharpenAmountProvider: () -> Float
 ) : BaseGlShaderProgram(useHdr, /* texturePoolCapacity= */ 1) {
 
     private val glProgram = GlProgram(VERTEX_SHADER, FRAGMENT_SHADER).apply {
@@ -127,7 +129,11 @@ private class OldVideoEnhanceShaderProgram(
         glProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, /* texUnitIndex= */ 0)
         glProgram.setFloatsUniform("uInputSize", floatArrayOf(inputWidth.toFloat(), inputHeight.toFloat()))
         glProgram.setFloatUniform("uOutputTexelX", 1f / outputWidth)
-        glProgram.setFloatUniform("uMode", if (passthrough) 0f else modeProvider().toFloat())
+        // Mode 3 (plain sharpen) is the one mode a frame too large or too bright for the upscaler
+        // still gets: it is SharpenEffect's kernel and needs no doubling.
+        val mode = modeProvider()
+        glProgram.setFloatUniform("uMode", if (passthrough && mode != 3) 0f else mode.toFloat())
+        glProgram.setFloatUniform("uSharpenAmount", sharpenAmountProvider().coerceIn(0f, 1f))
         glProgram.setFloatUniform("uSplit", splitProvider().coerceIn(0f, 1f))
         glProgram.setFloatUniform("uSharpness", sharpnessProvider().coerceIn(0f, 1f))
         glProgram.bindAttributesAndUniforms()
@@ -176,6 +182,7 @@ private class OldVideoEnhanceShaderProgram(
             uniform float uMode;
             uniform float uSplit;
             uniform float uSharpness;
+            uniform float uSharpenAmount;
             varying vec2 vTexSamplingCoord;
 
             #define TAP(dx, dy) texture2D(uTexSampler, (base + vec2(dx, dy)) * texel).rgb
@@ -202,6 +209,18 @@ private class OldVideoEnhanceShaderProgram(
             void main() {
               // The input texture is sampled GL_LINEAR, so this is the plain bilinear stretch.
               vec3 plain = texture2D(uTexSampler, vTexSamplingCoord).rgb;
+              // Mode 3: the sharpen button's own picture - SharpenEffect's unsharp mask, one source
+              // texel each way, with no upscaler logic. Lives here so that going between "sharpen"
+              // and the upscaler modes is a uniform, not another effect list (which needs a reload).
+              if (uMode > 2.5) {
+                vec2 st = 1.0 / uInputSize;
+                vec3 around = texture2D(uTexSampler, vTexSamplingCoord - vec2(st.x, 0.0)).rgb
+                            + texture2D(uTexSampler, vTexSamplingCoord + vec2(st.x, 0.0)).rgb
+                            + texture2D(uTexSampler, vTexSamplingCoord - vec2(0.0, st.y)).rgb
+                            + texture2D(uTexSampler, vTexSamplingCoord + vec2(0.0, st.y)).rgb;
+                gl_FragColor = vec4(clamp(plain + uSharpenAmount * (4.0 * plain - around), 0.0, 1.0), 1.0);
+                return;
+              }
               if (uMode < 0.5 || vTexSamplingCoord.x >= uSplit) {
                 gl_FragColor = vec4(plain, 1.0);
                 return;

@@ -1259,6 +1259,17 @@ private fun GestureLayer(
 
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
+    // The gesture's brightness belongs to the player: the window is one for the whole app, so
+    // without this the library stayed as dim (or as bright) as the last film until the app closed.
+    DisposableEffect(activity) {
+        onDispose {
+            activity?.window?.let { window ->
+                val attrs = window.attributes
+                attrs.screenBrightness = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                window.attributes = attrs
+            }
+        }
+    }
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     }
@@ -1663,12 +1674,45 @@ private fun GestureIndicator(
     }
 }
 
+/**
+ * Where the brightness gesture starts from, as a 0..1 position on the gesture's own (perceptual)
+ * scale. Until the gesture has set a value the window has none (-1 = "follow the system"), and
+ * the old code then assumed 50% - on a phone sitting at ~3% backlight in a dark room the first
+ * millimetre of a swipe DOWN jumped the screen to half power (reported by the owner). The system's
+ * real level is read instead.
+ */
 private fun currentBrightness(activity: Activity): Float {
     val value = activity.window.attributes.screenBrightness
-    return if (value in 0f..1f) value else 0.5f
+    val backlight = if (value in 0f..1f) value else systemBacklight(activity)
+    return backlightToGesture(backlight)
 }
 
-private fun setBrightness(activity: Activity, value: Float) {
+/**
+ * The system's current level on the 0..1 scale a window's screenBrightness takes. There is no
+ * public API for it, only the classic integer setting; the two are linear in each other. Measured
+ * on the Xiaomi 17 (HyperOS OS4.0, maximum 255): setting 18 with the display at 0.0256, and a
+ * window value w puts the display at 0.375 * w - so 18 / 255 = 0.071 lands on 0.0265. (The
+ * display's own float, as dumpsys shows it, is NOT this scale: the firmware keeps the top of the
+ * panel's range for HDR.) An estimate within a few percent, instead of a fixed 50%.
+ */
+private fun systemBacklight(activity: Activity): Float {
+    val raw = runCatching {
+        android.provider.Settings.System.getInt(activity.contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS)
+    }.getOrNull() ?: return 0.5f
+    val maxId = android.content.res.Resources.getSystem().getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android")
+    val max = (if (maxId != 0) runCatching { android.content.res.Resources.getSystem().getInteger(maxId) }.getOrNull() else null)
+        ?.takeIf { it > 0 } ?: 255
+    return (raw.toFloat() / max).coerceIn(0f, 1f)
+}
+
+// The eye is roughly logarithmic and a phone's useful range sits at the very bottom of the
+// backlight scale (a dark room is 3-7% of the scale). Moving the backlight linearly made
+// the whole dim half of the range one or two millimetres of finger travel; a cube puts it evenly
+// along the swipe. Both ends still map to themselves, so 0% and 100% are reachable.
+private fun backlightToGesture(backlight: Float): Float = Math.cbrt(backlight.coerceIn(0f, 1f).toDouble()).toFloat()
+
+private fun setBrightness(activity: Activity, gesturePosition: Float) {
+    val value = gesturePosition.coerceIn(0f, 1f).let { it * it * it }
     val attrs = activity.window.attributes
     attrs.screenBrightness = value
     activity.window.attributes = attrs

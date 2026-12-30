@@ -1511,7 +1511,9 @@ private fun PictureModeMenu(current: Int, upscalerAvailable: Boolean, onPick: (I
     Box(modifier = Modifier.width(290.dp).padding(horizontal = 8.dp)) {
         Box(
             modifier = Modifier
-                .padding(top = highlightOffset)
+                // offset, not padding: the spring overshoots past row 0, and a negative padding
+                // throws (crashed on-device when "off" was picked).
+                .offset(y = highlightOffset)
                 .fillMaxWidth()
                 .height(rowHeight)
                 .padding(vertical = 2.dp)

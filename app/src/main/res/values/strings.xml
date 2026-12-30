@@ -752,7 +752,7 @@
     <string name="player_picture_menu_sharpen">Резкость</string>
     <string name="player_picture_menu_sharpen_hint">Делает контуры чётче. Для любого видео</string>
     <string name="player_picture_menu_enhance">Улучшение</string>
-    <string name="player_picture_menu_enhance_hint">Удваивает разрешение и сглаживает «лесенку» на контурах</string>
+    <string name="player_picture_menu_enhance_hint">Удваивает разрешение, сглаживает контуры</string>
     <string name="player_picture_menu_cartoon">Мультфильм</string>
     <string name="player_picture_menu_cartoon_hint">То же, плюс чистые заливки и тёмная обводка</string>
     <string name="player_picture_menu_unavailable">Только для видео до 720p без HDR</string>

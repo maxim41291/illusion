@@ -353,8 +353,12 @@ class PlayerViewModel(
      * frame), never HDR or Dolby Vision (the effect knows nothing about either transfer), and only
      * video the platform decodes - GL effects never reach frames of the app's own FFmpeg decoder.
      */
-    private fun enhanceRefusal(format: androidx.media3.common.Format?, decoderName: String?): String? = when {
-        !enhanceEnabledValue -> "выключено"
+    private fun enhanceRefusal(
+        format: androidx.media3.common.Format?,
+        decoderName: String?,
+        ignoreSwitch: Boolean = false
+    ): String? = when {
+        !ignoreSwitch && !enhanceEnabledValue -> "выключено"
         constrainedDevice -> "режим производительности или режим ТВ"
         format == null || decoderName == null -> "видео ещё не определено"
         decoderName.startsWith("ffmpeg-") -> "декодер FFmpeg"
@@ -371,6 +375,12 @@ class PlayerViewModel(
     /** The one place that decides which effects a video gets. Without the upscaler it is what it always was: sharpen if its switch is on, otherwise nothing. */
     private fun videoEffectsKindFor(format: androidx.media3.common.Format?, decoderName: String?): VideoEffectsKind = when {
         enhanceRefusal(format, decoderName) == null -> VideoEffectsKind.ENHANCE
+        // A video the upscaler could take gets the upscaler's effect for plain sharpen too (its
+        // shader has a sharpen-only mode), so every mode of the picture button is a uniform and
+        // none needs a reload. Not when SharpenEffect is already on this player: swapping lists is
+        // exactly the reload this avoids, and sharpen looks the same either way.
+        _state.value.sharpenEnabled && attachedEffectsKind != VideoEffectsKind.SHARPEN &&
+            enhanceRefusal(format, decoderName, ignoreSwitch = true) == null -> VideoEffectsKind.ENHANCE
         _state.value.sharpenEnabled -> VideoEffectsKind.SHARPEN
         else -> VideoEffectsKind.NONE
     }
@@ -390,9 +400,17 @@ class PlayerViewModel(
                         stats = OldVideoEnhanceStats().also { enhanceStats = it },
                         // Switched off (or the device became constrained) while still attached: plain
                         // picture from the next frame, the reload that detaches it follows.
-                        modeProvider = { if (!enhanceEnabledValue || constrainedDevice) 0 else if (enhanceCartoonValue) 2 else 1 },
+                        modeProvider = {
+                            when {
+                                constrainedDevice -> 0
+                                enhanceEnabledValue -> if (enhanceCartoonValue) 2 else 1
+                                sharpenEnabledValue -> 3
+                                else -> 0
+                            }
+                        },
                         splitProvider = { if (enhanceCompareValue) oldVideoEnhanceSplit else 1f },
-                        sharpnessProvider = { OLD_VIDEO_ENHANCE_SHARPNESS }
+                        sharpnessProvider = { OLD_VIDEO_ENHANCE_SHARPNESS },
+                        sharpenAmountProvider = { sharpenAmountValue }
                     )
                 )
             )
@@ -441,7 +459,7 @@ class PlayerViewModel(
             return
         }
         if (attachedEffectsKind == VideoEffectsKind.ENHANCE && wanted == VideoEffectsKind.NONE &&
-            (!enhanceEnabledValue || constrainedDevice)
+            ((!enhanceEnabledValue && !sharpenEnabledValue) || constrainedDevice)
         ) return
         if (effectsReloads >= MAX_EFFECTS_RELOADS_PER_FILE) {
             android.util.Log.w("PlayerViewModel", "Video effects still $attachedEffectsKind, wanted $wanted - not reloading again")
@@ -769,7 +787,12 @@ class PlayerViewModel(
                         enabled -> {
                             // Already attached by a reload: the strength is a live uniform, and a
                             // second list on a live player is exactly what must not happen.
-                            if (attachedEffectsKind == VideoEffectsKind.NONE) attachVideoEffects(player, VideoEffectsKind.SHARPEN)
+                            if (attachedEffectsKind == VideoEffectsKind.NONE) {
+                                // The upscaler's effect when this video can take it (it sharpens in
+                                // its mode 3), so a later switch to the upscaler needs no reload.
+                                val kind = videoEffectsKindFor(videoInputFormat, videoDecoderName)
+                                attachVideoEffects(player, if (kind == VideoEffectsKind.NONE) VideoEffectsKind.SHARPEN else kind)
+                            }
                             appliedEffect = true
                         }
                         // Was a plain player.setVideoEffects(emptyList()) call - crashed on-device
@@ -853,11 +876,8 @@ class PlayerViewModel(
         }
     }
 
-    private fun enhanceRefusalIgnoringSwitch(): String? {
-        val was = enhanceEnabledValue
-        enhanceEnabledValue = true
-        return try { enhanceRefusal(videoInputFormat, videoDecoderName) } finally { enhanceEnabledValue = was }
-    }
+    private fun enhanceRefusalIgnoringSwitch(): String? =
+        enhanceRefusal(videoInputFormat, videoDecoderName, ignoreSwitch = true)
 
     fun setSharpenEnabled(enabled: Boolean) {
         viewModelScope.launch { settingsRepository.setSharpenEnabled(enabled) }
