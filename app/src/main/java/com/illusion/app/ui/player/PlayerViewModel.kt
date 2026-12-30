@@ -324,11 +324,35 @@ class PlayerViewModel(
     @Volatile
     private var enhanceCartoonValue = false
 
+    private var pausedRedrawJob: Job? = null
+    private var pausedRedrawNudgeMs = 1L
+
+    /**
+     * The picture settings are uniforms the shader reads when it DRAWS a frame, and a paused
+     * player draws none - so on pause a new mode or sharpen strength changed nothing on screen
+     * until the next seek, which read as the control not working. Re-seeking is the only way to
+     * have the frame decoded and drawn again; it has to be to a DIFFERENT position (ExoPlayer
+     * ignores a seek to where it already is), hence one millisecond back and forth. Debounced:
+     * the sharpen slider reports every step of a drag.
+     */
+    private fun redrawPausedFrame() {
+        pausedRedrawJob?.cancel()
+        pausedRedrawJob = viewModelScope.launch {
+            delay(120)
+            val p = player
+            if (cast.state.value.isCasting || p.playWhenReady || p.playbackState != Player.STATE_READY) return@launch
+            val nudge = pausedRedrawNudgeMs
+            pausedRedrawNudgeMs = -nudge
+            p.seekTo((p.currentPosition + nudge).coerceAtLeast(0))
+        }
+    }
+
     init {
         viewModelScope.launch {
             settingsRepository.oldVideoEnhanceCartoon.distinctUntilChanged().collect {
                 enhanceCartoonValue = it
                 _oldVideoEnhanceCartoon.value = it
+                redrawPausedFrame()
             }
         }
     }
@@ -809,6 +833,7 @@ class PlayerViewModel(
                         effectsPipelineTainted -> reloadPlayer()
                     }
                     wasEnabled = enabled
+                    redrawPausedFrame()
                 }
         }
 
@@ -899,6 +924,7 @@ class PlayerViewModel(
     fun setOldVideoEnhanceCompare(compare: Boolean) {
         enhanceCompareValue = compare
         _state.update { it.copy(oldVideoEnhanceCompare = compare) }
+        redrawPausedFrame()
     }
 
     fun setSeekDurationSeconds(seconds: Int) {
@@ -1695,6 +1721,7 @@ class PlayerViewModel(
                 // The user's own change is a new decision, not a repeat of the last one.
                 effectsReloads = 0
                 reconcileVideoEffects()
+                redrawPausedFrame()
             }
         }
         viewModelScope.launch {

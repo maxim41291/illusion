@@ -760,6 +760,8 @@
     <string name="player_picture_menu_cartoon_hint">То же, плюс чистые заливки и тёмная обводка</string>
     <string name="player_picture_menu_unavailable">Только для видео до 720p без HDR</string>
     <string name="player_settings_tab_picture">Картинка</string>
+    <string name="player_speed_hint">Быстрее или медленнее обычного. Высота голосов не меняется. Держится до выхода из плеера, в том числе на следующей серии.</string>
+    <string name="player_subtitles_hint">Как выглядят субтитры в этом плеере. Саму дорожку субтитров выбирают кнопкой на верхней панели.</string>
     <string name="player_settings_tab_playback">Просмотр</string>
     <string name="player_settings_tab_subtitles">Субтитры</string>
     <string name="player_settings_tab_markers">Отметки</string>

@@ -220,8 +220,17 @@ fun DetailsScreen(
         // last: that one if unfinished, the one after it if finished.
         // remember: it sorts the whole episode list, and this scope re-runs on every download
         // progress tick and every marker-search progress update.
-        val playTarget = remember(item, state.episodes, allProgress) {
-            item?.let { nextEpisodeToPlay(it, state.episodes, allProgress) }
+        // Away from the home network the button goes to a DOWNLOADED episode instead - the one it
+        // would have picked if that is on the phone, otherwise the nearest one that is.
+        val offline = !com.illusion.app.ui.common.isOnLocalNetwork(context)
+        val downloadedIds = remember(downloads) {
+            downloads.filterValues { it.status == DownloadStatus.COMPLETED }.keys.toSet()
+        }
+        val playTarget = remember(item, state.episodes, allProgress, offline, downloadedIds) {
+            item?.let {
+                val target = nextEpisodeToPlay(it, state.episodes, allProgress)
+                if (offline) nearestDownloadedEpisode(target, state.episodes, downloadedIds) else target
+            }
         }
         val targetProgress: com.illusion.app.data.local.entity.WatchProgressEntity? =
             if (playTarget == null || playTarget.stableId == item?.stableId) watchProgress else allProgress[playTarget.stableId]
@@ -2264,6 +2273,24 @@ private fun AgeRatingBadge(label: String, modifier: Modifier = Modifier) {
  * Which episode a series' play button starts: the one watched most recently if it isn't finished,
  * otherwise the one after it. A film, or a series nobody has started, is just [item].
  */
+/**
+ * [target] if it is downloaded (or nothing of this series is); otherwise the first downloaded
+ * episode after it, and failing that the last one before it.
+ */
+internal fun nearestDownloadedEpisode(
+    target: MediaItemEntity,
+    episodes: List<MediaItemEntity>,
+    downloadedIds: Set<String>
+): MediaItemEntity {
+    if (target.stableId in downloadedIds) return target
+    val ordered = episodes.sortedWith(compareBy({ it.seasonNumber ?: 0 }, { it.episodeNumber ?: 0 }))
+    val index = ordered.indexOfFirst { it.stableId == target.stableId }
+    if (index < 0) return target
+    return ordered.drop(index + 1).firstOrNull { it.stableId in downloadedIds }
+        ?: ordered.take(index).lastOrNull { it.stableId in downloadedIds }
+        ?: target
+}
+
 internal fun nextEpisodeToPlay(
     item: MediaItemEntity,
     episodes: List<MediaItemEntity>,

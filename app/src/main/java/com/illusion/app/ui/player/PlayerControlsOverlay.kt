@@ -74,7 +74,6 @@ import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Deblur
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -267,6 +266,36 @@ fun TopGradientBar(
                             tint = if (mode != 0) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.85f)
                         )
                     }
+                }
+                // The mode's name under the icon: four icons nobody has learned yet were the only
+                // way to tell which mode is on without opening the list. Laid out at zero size and
+                // drawn centred under the button, so a long name ("Мультфильм") neither widens
+                // this button nor is cut by it - IconButton clips its own content to a circle,
+                // which is why the label sits beside it and not inside.
+                val pictureModeLabel = when (pictureMode) {
+                    1 -> stringResource(R.string.player_picture_menu_sharpen)
+                    2 -> stringResource(R.string.player_picture_menu_enhance)
+                    3 -> stringResource(R.string.player_picture_menu_cartoon)
+                    else -> ""
+                }
+                androidx.compose.animation.Crossfade(
+                    targetState = pictureModeLabel,
+                    label = "pictureModeLabel",
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .layout { measurable, _ ->
+                            val placeable = measurable.measure(androidx.compose.ui.unit.Constraints())
+                            layout(0, 0) { placeable.place(-placeable.width / 2, -placeable.height + 5.dp.roundToPx()) }
+                        }
+                ) { label ->
+                    Text(
+                        label,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontSize = androidx.compose.ui.unit.TextUnit(8f, androidx.compose.ui.unit.TextUnitType.Sp),
+                        lineHeight = androidx.compose.ui.unit.TextUnit(10f, androidx.compose.ui.unit.TextUnitType.Sp),
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
                 DropdownMenu(expanded = pictureMenuExpanded, onDismissRequest = { pictureMenuExpanded = false }, shape = MenuShape) {
                     PictureModeMenu(
@@ -983,11 +1012,23 @@ fun PlayerSettingsPanel(
                         }
                     }
                 }
+                Text(
+                    stringResource(R.string.player_speed_hint),
+                    color = Color.White.copy(alpha = 0.7f),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
                 }
 
                 }
                 if (shownTab == PANEL_TAB_SUBTITLES) {
                 CollapsiblePanelSection(stringResource(R.string.player_settings_section_subtitles)) {
+                Text(
+                    stringResource(R.string.player_subtitles_hint),
+                    color = Color.White.copy(alpha = 0.7f),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
                 Text(
                     stringResource(R.string.player_subtitle_color),
                     color = Color.White.copy(alpha = 0.7f),
@@ -1442,16 +1483,29 @@ private fun CollapsiblePanelSection(text: String, initiallyExpanded: Boolean = t
             style = MaterialTheme.typography.titleSmall,
             modifier = Modifier.weight(1f)
         )
+        // One arrow that turns over, on the same spring as the section itself, instead of two
+        // icons swapping instantly.
+        val arrowTurn by androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (expanded) 180f else 0f,
+            animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.6f, stiffness = 300f),
+            label = "sectionArrow"
+        )
         Icon(
-            if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+            Icons.Default.ExpandMore,
             contentDescription = null,
-            tint = Color.White.copy(alpha = 0.7f)
+            tint = Color.White.copy(alpha = 0.7f),
+            modifier = Modifier.graphicsLayer { rotationZ = arrowTurn }
         )
     }
+    // Opens on a spring with a slight overshoot; closing stays a plain tween (a bounce on the way
+    // to zero height only reads as a stutter). The economical profile keeps the short tween both ways.
+    val fadeMs = com.illusion.app.ui.common.economicalDurationMs(300)
+    val expandSpec: androidx.compose.animation.core.FiniteAnimationSpec<androidx.compose.ui.unit.IntSize> =
+        if (fadeMs < 300) tween(fadeMs) else androidx.compose.animation.core.spring(dampingRatio = 0.7f, stiffness = 350f)
     AnimatedVisibility(
         visible = expanded,
-        enter = fadeIn(tween(com.illusion.app.ui.common.economicalDurationMs(300))) + expandVertically(tween(com.illusion.app.ui.common.economicalDurationMs(300))),
-        exit = fadeOut(tween(com.illusion.app.ui.common.economicalDurationMs(300))) + shrinkVertically(tween(com.illusion.app.ui.common.economicalDurationMs(300)))
+        enter = fadeIn(tween(fadeMs)) + expandVertically(expandSpec),
+        exit = fadeOut(tween(fadeMs)) + shrinkVertically(tween(fadeMs))
     ) {
         Column(content = content)
     }
