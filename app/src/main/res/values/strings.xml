@@ -227,6 +227,9 @@
     <string name="sort_year">По году</string>
     <string name="sort_title">По алфавиту</string>
     <string name="sort_rating">По рейтингу</string>
+    <string name="sort_date_added">По дате добавления</string>
+    <string name="sort_date_added_asc">Добавлено: сначала старые</string>
+    <string name="sort_date_added_desc">Добавлено: сначала новые</string>
     <string name="library_genre">Жанр</string>
     <string name="library_year">Год</string>
     <string name="library_country">Страна</string>

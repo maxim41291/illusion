@@ -673,6 +673,7 @@ internal fun sortLabel(order: SortOrder): String = when (order) {
     SortOrder.YEAR -> stringResource(R.string.sort_year)
     SortOrder.TITLE -> stringResource(R.string.sort_title)
     SortOrder.RATING -> stringResource(R.string.sort_rating)
+    SortOrder.DATE_ADDED -> stringResource(R.string.sort_date_added)
 }
 
 /** Spells out what the current direction actually means for this sort order, e.g. "Год: сначала новые" - see the SortMenu chip's own comment for why this can't just be a bare arrow icon. */
@@ -682,6 +683,7 @@ private fun sortDirectionLabel(order: SortOrder, ascending: Boolean): String {
         SortOrder.YEAR -> if (ascending) R.string.sort_year_asc else R.string.sort_year_desc
         SortOrder.RATING -> if (ascending) R.string.sort_rating_asc else R.string.sort_rating_desc
         SortOrder.TITLE -> if (ascending) R.string.sort_title_asc else R.string.sort_title_desc
+        SortOrder.DATE_ADDED -> if (ascending) R.string.sort_date_added_asc else R.string.sort_date_added_desc
     }
     return stringResource(resId)
 }

@@ -307,8 +307,11 @@ private class OldVideoEnhanceShaderProgram(
               // fills are cleaned of compression noise, the soft ramp a stretched contour becomes is
               // steepened back towards the two colours it separates, and ink is darkened below.
               if (uMode > 1.5) {
-                float flatness = 1.0 - smoothstep(0.002, 0.02, energy);
-                result = mix(result, soft, 0.7 * flatness);
+                // Only the truly flat: at the first thresholds (0.002..0.02, weight 0.7) faint
+                // drawn texture - fur, cracks in glass, wall shading - counted as a fill and was
+                // washed out, which the owner read as the whole mode being soapy.
+                float flatness = 1.0 - smoothstep(0.0004, 0.004, energy);
+                result = mix(result, soft, 0.3 * flatness);
                 vec3 range = hi - lo;
                 vec3 t = clamp((result - lo) / max(range, vec3(1e-4)), 0.0, 1.0);
                 vec3 steep = lo + range * (t * t * (3.0 - 2.0 * t));
@@ -326,6 +329,14 @@ private class OldVideoEnhanceShaderProgram(
                 float ink = smoothstep(0.02, 0.12, dot(soft - result, LUMA));
                 result *= 1.0 - 0.35 * ink;
               }
+              // The sharpen slider on top, same kernel and strength as mode 3 - after the
+              // anti-ringing clamp on purpose: that overshoot IS the crispness of plain sharpen,
+              // and without it both upscaler modes looked softer than the mode below them.
+              vec3 around = texture2D(uTexSampler, vTexSamplingCoord - vec2(texel.x, 0.0)).rgb
+                          + texture2D(uTexSampler, vTexSamplingCoord + vec2(texel.x, 0.0)).rgb
+                          + texture2D(uTexSampler, vTexSamplingCoord - vec2(0.0, texel.y)).rgb
+                          + texture2D(uTexSampler, vTexSamplingCoord + vec2(0.0, texel.y)).rgb;
+              result = clamp(result + uSharpenAmount * (4.0 * plain - around), 0.0, 1.0);
               gl_FragColor = vec4(result, 1.0);
             }
         """
