@@ -14,6 +14,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -148,6 +149,12 @@ fun ScanProgressScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    // The result grew block by block (totals, removed files, marker search, new
+                    // posters, two buttons) and no longer fits a phone screen: without scrolling the
+                    // poster row and the buttons under it were simply cut off at the bottom edge.
+                    // Content shorter than the screen is still centred - the scroll keeps the
+                    // minimum height it is given.
+                    .verticalScroll(androidx.compose.foundation.rememberScrollState())
                     .padding(innerPadding)
                     .padding(24.dp),
                 verticalArrangement = Arrangement.Center,
