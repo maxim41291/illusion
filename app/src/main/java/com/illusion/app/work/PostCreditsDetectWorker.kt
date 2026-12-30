@@ -69,7 +69,7 @@ class PostCreditsDetectWorker(
                 libraryRepository.markCreditsStartForEpisode(item, layout.creditsStartMs)
                 // An empty result doesn't wipe scenes the user marked by hand: "found none" is
                 // exactly the case where a manual mark is the correction.
-                if (layout.scenes.isNotEmpty()) libraryRepository.setPostCreditsScenes(item, layout.scenes)
+                if (layout.scenes.isNotEmpty()) libraryRepository.setDetectedPostCreditsScenes(item, layout.scenes)
                 val creditsAt = formatPosition(layout.creditsStartMs)
                 toast(
                     if (layout.scenes.isEmpty()) {
@@ -114,7 +114,7 @@ class PostCreditsDetectWorker(
                     CreditsScanOutcome.NotFound -> android.util.Log.i(TAG, "auto credits ${item.title}: not found")
                     is CreditsScanOutcome.Found -> {
                         libraryRepository.markCreditsStartForEpisode(item, outcome.layout.creditsStartMs)
-                        if (outcome.layout.scenes.isNotEmpty()) libraryRepository.setPostCreditsScenes(item, outcome.layout.scenes)
+                        if (outcome.layout.scenes.isNotEmpty()) libraryRepository.setDetectedPostCreditsScenes(item, outcome.layout.scenes)
                         android.util.Log.i(TAG, "auto credits ${item.title}: credits at ${formatPosition(outcome.layout.creditsStartMs)}, scenes ${outcome.layout.scenes.size}")
                     }
                 }

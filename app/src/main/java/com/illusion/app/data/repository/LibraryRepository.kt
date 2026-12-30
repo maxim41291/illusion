@@ -272,6 +272,20 @@ class LibraryRepository(private val dao: MediaItemDao) {
     }
 
     /**
+     * What the automatic search calls instead of [setPostCreditsScenes]: scenes the viewer marked
+     * by hand stay. A manual mark has no end ([PostCreditsScene.endMs] is null); one that sits
+     * within [MANUAL_SCENE_SAME_MS] of a found scene is that same scene and gives way to the found
+     * one, any other is kept next to them. The search used to replace the whole list, so marking
+     * the scene it had missed and then running it again threw the correction away.
+     */
+    suspend fun setDetectedPostCreditsScenes(item: MediaItemEntity, detected: List<com.illusion.app.domain.model.PostCreditsScene>) {
+        val current = dao.getById(item.stableId) ?: item
+        val manual = com.illusion.app.domain.model.parsePostCreditsScenes(current.postCreditsScenesMs, current.postCreditsStartMs)
+            .filter { mark -> mark.endMs == null && detected.none { kotlin.math.abs(it.startMs - mark.startMs) < MANUAL_SCENE_SAME_MS } }
+        setPostCreditsScenes(item, (detected + manual).sortedBy { it.startMs })
+    }
+
+    /**
      * Credits start for ONE episode only - what the automatic search writes. Episodes differ in
      * length, so a detected position is only true for the episode it was found in; the manual
      * [markCreditsStart] keeps its whole-season scope because one tap can't know better.
@@ -305,3 +319,6 @@ class LibraryRepository(private val dao: MediaItemDao) {
 
 /** Season/episode totals behind one series card. */
 data class SeriesCounts(val seasons: Int, val episodes: Int)
+
+/** A hand-made mark this close to a detected scene's start is taken to be that scene. */
+private const val MANUAL_SCENE_SAME_MS = 60_000L

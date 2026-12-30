@@ -1254,7 +1254,8 @@ fun PlayerSettingsPanel(
                     Text(
                         stringResource(R.string.player_auto_markers_pointer_series),
                         color = Color.White.copy(alpha = 0.7f),
-                        style = MaterialTheme.typography.bodySmall
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 8.dp)
                     )
                 }
 

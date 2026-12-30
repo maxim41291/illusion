@@ -559,10 +559,10 @@
     <string name="player_subtitle_text_size">Размер текста: %1$d%%</string>
     <string name="player_subtitle_style_reset">Сбросить оформление</string>
     <string name="player_settings_section_gestures">Жесты</string>
-    <string name="player_seek_duration">Длительность перемотки: %1$d с</string>
-    <string name="player_double_tap_seek">Двойным тапом</string>
-    <string name="player_swipe_seek">Свайпом</string>
-    <string name="player_hold_to_seek">Удержанием</string>
+    <string name="player_seek_duration">Шаг перемотки: %1$d с</string>
+    <string name="player_double_tap_seek">Перемотка двойным касанием</string>
+    <string name="player_swipe_seek">Перемотка свайпом по экрану</string>
+    <string name="player_hold_to_seek">Перемотка удержанием</string>
     <string name="player_mark_intro_end">Отметить конец заставки</string>
     <string name="player_mark_intro_end_hint">Перемотайте на момент, где заставка заканчивается, и нажмите. После этого в начале каждой серии сезона появится кнопка пропуска заставки</string>
     <string name="player_intro_marked_at">Заставка отмечена: 0:00–%1$s</string>

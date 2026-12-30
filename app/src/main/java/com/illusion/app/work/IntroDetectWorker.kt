@@ -239,7 +239,7 @@ class IntroDetectWorker(
             // it "next episode" skips straight past it.
             val scenes = pictureDetector.detectEpisodeScenes(episode, startMs) { isStopped }
             if (!scenes.isNullOrEmpty()) {
-                libraryRepository.setPostCreditsScenes(episode, scenes)
+                libraryRepository.setDetectedPostCreditsScenes(episode, scenes)
                 Log.i(TAG, "credits S${season}E${episode.episodeNumber}: scenes $scenes")
             }
         }
