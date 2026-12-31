@@ -54,11 +54,13 @@ fun TagsScreen(
     val filter by viewModel.filter.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
 
+    val glass = com.illusion.app.ui.common.rememberScreenGlass()
     Scaffold(
         modifier = modifier,
         contentWindowInsets = com.illusion.app.ui.common.tvSafeContentWindowInsets(androidx.compose.foundation.layout.WindowInsets.safeDrawing),
         topBar = {
             TopAppBar(
+                colors = com.illusion.app.ui.common.glassTopAppBarColors(glass),
                 windowInsets = com.illusion.app.ui.common.rememberLatchedStatusBarsInsets(),
                 title = { Text(stringResource(R.string.tags_title)) },
                 navigationIcon = {
@@ -69,7 +71,9 @@ fun TagsScreen(
             )
         }
     ) { innerPadding ->
-        Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+        // Фильтр и сортировка - часть стеклянной плиты под заголовком, список заходит под неё.
+        com.illusion.app.ui.common.GlassHeaderLayout(glass, innerPadding, header = {
+            androidx.compose.foundation.layout.Column {
             OutlinedTextField(
                 value = filter,
                 onValueChange = viewModel::setFilter,
@@ -92,11 +96,13 @@ fun TagsScreen(
                     label = { Text(stringResource(R.string.tags_sort_alphabetical)) }
                 )
             }
+            }
+        }) { topInset ->
             when {
-                isLoading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                isLoading -> Box(modifier = Modifier.fillMaxSize().padding(top = topInset), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
                 }
-                tags.isEmpty() -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                tags.isEmpty() -> Box(modifier = Modifier.fillMaxSize().padding(top = topInset), contentAlignment = Alignment.Center) {
                     Text(
                         stringResource(R.string.tags_empty),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -104,7 +110,7 @@ fun TagsScreen(
                 }
                 else -> LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 8.dp)
+                    contentPadding = PaddingValues(top = topInset, bottom = 8.dp)
                 ) {
                     items(tags, key = { it.tag }) { entry ->
                         // No longer shows the raw English tag underneath the translated label -

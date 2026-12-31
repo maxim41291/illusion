@@ -1,5 +1,6 @@
 package com.illusion.app.ui.favorites
 
+import com.illusion.app.ui.common.glassBody
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.safeDrawing
@@ -48,11 +49,14 @@ fun FavoritesScreen(
     )
     val items by viewModel.items.collectAsState()
 
+    val glass = com.illusion.app.ui.common.rememberScreenGlass()
     Scaffold(
         modifier = modifier,
         contentWindowInsets = com.illusion.app.ui.common.tvSafeContentWindowInsets(androidx.compose.foundation.layout.WindowInsets.safeDrawing),
         topBar = {
             TopAppBar(
+                modifier = with(com.illusion.app.ui.common.GlassBars) { Modifier.top(glass) },
+                colors = com.illusion.app.ui.common.glassTopAppBarColors(glass),
                 windowInsets = com.illusion.app.ui.common.rememberLatchedStatusBarsInsets(),
                 title = { Text(stringResource(R.string.favorites_title)) },
                 navigationIcon = {
@@ -70,8 +74,8 @@ fun FavoritesScreen(
         } else {
             LazyVerticalGrid(
                 columns = posterGridColumns(),
-                modifier = Modifier.fillMaxSize().padding(innerPadding).focusGroup(),
-                contentPadding = PaddingValues(8.dp)
+                modifier = Modifier.fillMaxSize().glassBody(glass, innerPadding).focusGroup(),
+                contentPadding = com.illusion.app.ui.common.glassContentPadding(glass, innerPadding, PaddingValues(8.dp))
             ) {
                 items(items, key = { it.stableId }) { item ->
                     PosterCard(item = item, onClick = { onOpenItem(item.stableId) }, modifier = Modifier.padding(4.dp).animateItem())

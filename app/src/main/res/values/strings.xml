@@ -331,7 +331,7 @@
     <string name="settings_predictive_back">Анимация жеста «назад»</string>
     <string name="settings_predictive_back_description">Анимированный предпросмотр при свайпе назад (Android 13+)</string>
     <string name="settings_glass_effect">Эффект стекла</string>
-    <string name="settings_glass_effect_description">Матовое стекло на кнопке прокрутки наверх (Android 12+)</string>
+    <string name="settings_glass_effect_description">Стеклянная панель вкладок с преломлением, матовые верхние панели и диалоги: контент просвечивает размытым. Преломление - Android 13+, размытие - Android 12+. В режиме ТВ и в «Экономичном» выключено. Нагружает графику при прокрутке.</string>
     <string name="settings_visuals_note">Каждое украшение можно выключить по отдельности. В профиле «Экономичный» они выключены все сразу, независимо от этих переключателей.</string>
     <string name="settings_poster_accent">Цвет из постера</string>
     <string name="settings_poster_accent_description">Экран фильма подкрашивается под его постер. Цена: постер один раз читается в уменьшенном виде, чтобы взять цвет — на прокрутку не влияет.</string>

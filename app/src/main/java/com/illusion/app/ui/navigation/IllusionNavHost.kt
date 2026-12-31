@@ -19,6 +19,21 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -71,6 +86,9 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.draw.drawWithContent
+import com.illusion.app.ui.common.glassBackdropSource
+import com.illusion.app.ui.common.glassSurface
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -131,6 +149,110 @@ private val bottomTabs = listOf(
     BottomTab(Category.TV_SHOWS, R.string.nav_tv_shows, Icons.Default.SmartDisplay),
     BottomTab(Category.CARTOONS, R.string.nav_cartoons, Icons.Default.Theaters)
 )
+
+/**
+ * Стеклянная панель вкладок: парящая капсула с преломлением у кромки, под которой контент виден
+ * и по бокам. Выбранную вкладку отмечает «капля», перетекающая к соседней: её передний край
+ * движется быстрее заднего, поэтому по пути она вытягивается и собирается обратно.
+ */
+@Composable
+private fun GlassTabBar(
+    glass: com.illusion.app.ui.common.GlassBackdropState,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit
+) {
+    val capsule = androidx.compose.foundation.shape.RoundedCornerShape(50)
+    val economical = com.illusion.app.ui.common.LocalEconomicalMode.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 10.dp)
+    ) {
+        androidx.compose.foundation.layout.BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(64.dp)
+                .glassSurface(
+                    glass,
+                    shape = capsule,
+                    blurRadiusPx = 22f,
+                    refractionStrength = 1.1f,
+                    tint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.46f)
+                )
+        ) {
+            val inset = 6.dp
+            val itemWidth = (maxWidth - inset * 2) / bottomTabs.size
+            // [0] - последняя выбранная вкладка, [1] - направление последнего перехода (1 - вправо).
+            val motion = remember { intArrayOf(selectedIndex, 1) }
+            if (motion[0] != selectedIndex) {
+                motion[1] = if (selectedIndex > motion[0]) 1 else 0
+                motion[0] = selectedIndex
+            }
+            val movingRight = motion[1] == 1
+            val fast = 520f
+            val slow = 210f
+            val left by androidx.compose.animation.core.animateDpAsState(
+                targetValue = inset + itemWidth * selectedIndex,
+                animationSpec = androidx.compose.animation.core.spring(0.72f, if (movingRight) slow else fast),
+                label = "tabDropLeft"
+            )
+            val right by androidx.compose.animation.core.animateDpAsState(
+                targetValue = inset + itemWidth * (selectedIndex + 1),
+                animationSpec = androidx.compose.animation.core.spring(0.72f, if (movingRight) fast else slow),
+                label = "tabDropRight"
+            )
+            Box(
+                modifier = Modifier
+                    .padding(vertical = 6.dp)
+                    .offset(x = left)
+                    .width((right - left).coerceAtLeast(0.dp))
+                    .fillMaxHeight()
+                    .clip(capsule)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
+                    .border(
+                        1.dp,
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            listOf(Color.White.copy(alpha = 0.32f), Color.White.copy(alpha = 0.04f))
+                        ),
+                        capsule
+                    )
+            )
+            Row(modifier = Modifier.fillMaxSize().padding(horizontal = inset)) {
+                bottomTabs.forEachIndexed { index, tab ->
+                    val selected = index == selectedIndex
+                    val tintColor by androidx.compose.animation.animateColorAsState(
+                        if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f),
+                        animationSpec = tween(if (economical) 0 else 220),
+                        label = "tabTint"
+                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .selectable(
+                                selected = selected,
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                role = androidx.compose.ui.semantics.Role.Tab,
+                                onClick = { onSelect(index) }
+                            )
+                    ) {
+                        Icon(tab.icon, contentDescription = null, tint = tintColor, modifier = Modifier.size(24.dp))
+                        Text(
+                            stringResource(tab.labelRes),
+                            color = tintColor,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -851,6 +973,11 @@ private fun TabsHost(
         }
     }
 
+    val isPortraitPhone = uiMode != UiMode.TV &&
+        LocalConfiguration.current.orientation != Configuration.ORIENTATION_LANDSCAPE
+    val tabsGlassState = com.illusion.app.ui.common.rememberGlassBackdropState()
+    val tabsGlass = if (com.illusion.app.ui.common.isGlassActive() && isPortraitPhone) tabsGlassState else null
+
     val content: @Composable (PaddingValues) -> Unit = { innerPadding ->
         // Was a plain Crossfade, whose outgoing and incoming content overlap at the midpoint of the
         // transition: two different screen titles ("ИЛЛЮЗИОН" over "Фильмы") and two copies of the
@@ -863,12 +990,25 @@ private fun TabsHost(
         // not to be this transition at all - LibraryScreen drew its header without the grid's
         // horizontal contentPadding while the list was still loading (fixed there). This fade is
         // the original behaviour and stays.
-        Crossfade(
-            targetState = selectedCategory,
-            animationSpec = tween(com.illusion.app.ui.common.economicalDurationMs(200)),
-            modifier = Modifier.padding(innerPadding),
-            label = "tabs"
-        ) { category -> tabContent(category) }
+        // Стеклянная панель вкладок лежит ПОВЕРХ контента: вкладка занимает всю высоту, а высоту
+        // панели получает через LocalBottomBarOverlap и сама прибавляет к нижнему отступу своей
+        // прокрутки. Тот же слой контента записывается для размытия под панелью.
+        val glassBar = tabsGlass != null
+        androidx.compose.runtime.CompositionLocalProvider(
+            com.illusion.app.ui.common.LocalBottomBarOverlap provides
+                if (glassBar) innerPadding.calculateBottomPadding() else 0.dp
+        ) {
+            Crossfade(
+                targetState = selectedCategory,
+                animationSpec = tween(com.illusion.app.ui.common.economicalDurationMs(200)),
+                modifier = if (tabsGlass != null) {
+                    Modifier.glassBackdropSource(tabsGlass)
+                } else {
+                    Modifier.padding(innerPadding)
+                },
+                label = "tabs"
+            ) { category -> tabContent(category) }
+        }
     }
 
     val railItems: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
@@ -982,7 +1122,13 @@ private fun TabsHost(
                 // briefly disagreed during a heavy relayout (e.g. a Library sort switch). The
                 // status-bar bleed-through bug this pattern was built for doesn't apply here -
                 // plain default insets render correctly.
-                NavigationBar {
+                if (tabsGlass != null) {
+                    GlassTabBar(
+                        glass = tabsGlass,
+                        selectedIndex = bottomTabs.indexOfFirst { isTabSelected(it.category) }.coerceAtLeast(0),
+                        onSelect = { index -> selectTab(bottomTabs[index].category) }
+                    )
+                } else NavigationBar {
                     bottomTabs.forEach { tab ->
                         val selected = isTabSelected(tab.category)
                         val interactionSource = remember { MutableInteractionSource() }

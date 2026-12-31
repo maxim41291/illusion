@@ -1,5 +1,6 @@
 package com.illusion.app.ui.downloads
 
+import com.illusion.app.ui.common.glassBody
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,7 +23,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.AlertDialog
+import com.illusion.app.ui.common.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -78,11 +79,14 @@ fun DownloadsScreen(
     // its icon is Close, not Delete - and there's no finished file to lose).
     var pendingRemoveEntry by remember { mutableStateOf<DownloadEntry?>(null) }
 
+    val glass = com.illusion.app.ui.common.rememberScreenGlass()
     Scaffold(
         modifier = modifier,
         contentWindowInsets = com.illusion.app.ui.common.tvSafeContentWindowInsets(androidx.compose.foundation.layout.WindowInsets.safeDrawing),
         topBar = {
             TopAppBar(
+                modifier = with(com.illusion.app.ui.common.GlassBars) { Modifier.top(glass) },
+                colors = com.illusion.app.ui.common.glassTopAppBarColors(glass),
                 windowInsets = com.illusion.app.ui.common.rememberLatchedStatusBarsInsets(),
                 title = { Text(stringResource(R.string.downloads_title)) },
                 navigationIcon = {
@@ -104,8 +108,8 @@ fun DownloadsScreen(
             }
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(innerPadding),
-                contentPadding = PaddingValues(8.dp)
+                modifier = Modifier.fillMaxSize().glassBody(glass, innerPadding),
+                contentPadding = com.illusion.app.ui.common.glassContentPadding(glass, innerPadding, PaddingValues(8.dp))
             ) {
                 items(entries, key = { it.download.stableId }) { entry ->
                     val rowSource = remember { MutableInteractionSource() }

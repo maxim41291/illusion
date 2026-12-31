@@ -28,6 +28,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import com.illusion.app.ui.common.glassBody
+import com.illusion.app.ui.common.glassScrollPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
@@ -101,6 +103,7 @@ fun HomeScreen(
     val layoutDirection = LocalLayoutDirection.current
     val contentStartPadding = 16.dp + cutoutPadding.calculateStartPadding(layoutDirection)
     val contentEndPadding = 16.dp + cutoutPadding.calculateEndPadding(layoutDirection)
+    val glass = com.illusion.app.ui.common.rememberScreenGlass()
     Scaffold(
         modifier = modifier,
         // Scaffold's own default (WindowInsets.systemBars) would otherwise reserve bottom
@@ -111,6 +114,8 @@ fun HomeScreen(
         contentWindowInsets = com.illusion.app.ui.common.tvSafeContentWindowInsets(),
         topBar = {
             TopAppBar(
+                modifier = with(com.illusion.app.ui.common.GlassBars) { Modifier.top(glass) },
+                colors = com.illusion.app.ui.common.glassTopAppBarColors(glass),
                 windowInsets = com.illusion.app.ui.common.rememberLatchedStatusBarsInsets(),
                 title = {
                     // Framed top/bottom by the same crimson perforated-strip motif as the splash
@@ -200,9 +205,10 @@ fun HomeScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
+                .glassBody(glass, innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(start = contentStartPadding, top = 16.dp, end = contentEndPadding, bottom = 16.dp),
+                .glassScrollPadding(glass, innerPadding)
+                .padding(start = contentStartPadding, top = 16.dp, end = contentEndPadding, bottom = 16.dp + com.illusion.app.ui.common.LocalBottomBarOverlap.current),
             verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
             if (hasNewContent) {

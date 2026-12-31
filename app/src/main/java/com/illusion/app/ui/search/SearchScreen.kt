@@ -94,12 +94,14 @@ fun SearchScreen(
     val results by viewModel.results.collectAsState()
     val recentSearches by viewModel.recentSearches.collectAsState()
 
+    val glass = com.illusion.app.ui.common.rememberScreenGlass()
     androidx.compose.foundation.layout.Box(modifier = modifier) {
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         contentWindowInsets = com.illusion.app.ui.common.tvSafeContentWindowInsets(androidx.compose.foundation.layout.WindowInsets.safeDrawing),
         topBar = {
             TopAppBar(
+                colors = com.illusion.app.ui.common.glassTopAppBarColors(glass),
                 windowInsets = com.illusion.app.ui.common.rememberLatchedStatusBarsInsets(),
                 title = { Text(stringResource(R.string.nav_search)) },
                 actions = {
@@ -111,7 +113,6 @@ fun SearchScreen(
             )
         }
     ) { innerPadding ->
-        Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
             val focusManager = LocalFocusManager.current
             val focusRequester = remember { FocusRequester() }
             val keyboardController = LocalSoftwareKeyboardController.current
@@ -146,6 +147,8 @@ fun SearchScreen(
                     keyboardController?.show()
                 }
             }
+            // Поле поиска - часть стеклянной плиты под заголовком, результаты заходят под неё.
+            com.illusion.app.ui.common.GlassHeaderLayout(glass, innerPadding, header = {
             OutlinedTextField(
                 value = query,
                 onValueChange = viewModel::setQuery,
@@ -192,8 +195,9 @@ fun SearchScreen(
                         }
                     }
             )
+            }) { topInset ->
             if (query.isBlank()) {
-                Column(modifier = Modifier.fillMaxSize()) {
+                Column(modifier = Modifier.fillMaxSize().padding(top = topInset)) {
                     Row(
                         horizontalArrangement = Arrangement.End,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
@@ -221,7 +225,7 @@ fun SearchScreen(
                 Text(
                     stringResource(R.string.search_no_results),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth().padding(24.dp)
+                    modifier = Modifier.fillMaxWidth().padding(top = topInset).padding(24.dp)
                 )
             } else {
                 val gridState = rememberLazyGridState()
@@ -234,7 +238,7 @@ fun SearchScreen(
                     columns = posterGridColumns(),
                     state = gridState,
                     modifier = Modifier.fillMaxSize().focusGroup(),
-                    contentPadding = PaddingValues(8.dp)
+                    contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 8.dp, top = 8.dp + topInset)
                 ) {
                     items(results, key = { it.stableId }) { item ->
                         PosterCard(

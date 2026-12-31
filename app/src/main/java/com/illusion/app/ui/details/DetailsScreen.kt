@@ -1,5 +1,7 @@
 package com.illusion.app.ui.details
 
+import com.illusion.app.ui.common.glassBackdropSource
+import com.illusion.app.ui.common.glassSurface
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.core.tween
@@ -61,7 +63,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Theaters
-import androidx.compose.material3.AlertDialog
+import com.illusion.app.ui.common.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -232,10 +234,12 @@ fun DetailsScreen(
                 if (offline) nearestDownloadedEpisode(target, state.episodes, downloadedIds) else target
             }
         }
+        val detailsGlass = com.illusion.app.ui.common.rememberScreenGlass()
         val targetProgress: com.illusion.app.data.local.entity.WatchProgressEntity? =
             if (playTarget == null || playTarget.stableId == item?.stableId) watchProgress else allProgress[playTarget.stableId]
         when {
             item != null -> DetailsContent(
+                glass = detailsGlass,
                 item = item,
                 displayTitle = state.seriesTitle ?: item.title,
                 audioTracks = state.audioTracks,
@@ -357,13 +361,26 @@ fun DetailsScreen(
         // скруглённые нижние углы. Захода на фанарт больше нет: он был нужен, пока кадр
         // растворялся заливкой и в углах должен был выглядывать из-под полосы. Сейчас кадр чистый
         // и со своим скруглением, а заход просто прятал его верхние 18dp под полосой.
+        val topBarShape = RoundedCornerShape(bottomStart = TOP_BAR_OVERLAP, bottomEnd = TOP_BAR_OVERLAP)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    MaterialTheme.colorScheme.surface,
-                    RoundedCornerShape(bottomStart = TOP_BAR_OVERLAP, bottomEnd = TOP_BAR_OVERLAP)
-                )
+                .let {
+                    if (detailsGlass != null) {
+                        // Стеклянная полоса: фанарт и текст проезжают под ней размытыми. Форма та
+                        // же, со скруглёнными нижними углами - в них виден сам кадр.
+                        it.glassSurface(
+                            detailsGlass,
+                            shape = topBarShape,
+                            blurRadiusPx = 48f,
+                            refractionStrength = 0f,
+                            rimHighlight = false,
+                            tint = MaterialTheme.colorScheme.surface.copy(alpha = com.illusion.app.ui.common.GLASS_TINT_ALPHA)
+                        )
+                    } else {
+                        it.background(MaterialTheme.colorScheme.surface, topBarShape)
+                    }
+                }
         ) {
         Row(
             modifier = Modifier
@@ -482,7 +499,8 @@ private fun DetailsContent(
     onPlayTrailer: (String) -> Unit,
     onOpenPerson: (String) -> Unit,
     onOpenItem: (String) -> Unit,
-    contentFocusRequester: androidx.compose.ui.focus.FocusRequester? = null
+    contentFocusRequester: androidx.compose.ui.focus.FocusRequester? = null,
+    glass: com.illusion.app.ui.common.GlassBackdropState? = null
 ) {
     var zoomedImage by remember { mutableStateOf<Any?>(null) }
     var zoomedImageIsFanart by remember { mutableStateOf(false) }
@@ -541,9 +559,14 @@ private fun DetailsContent(
     // (которая на длинном описании в несколько экранов давала градиент высотой в пол-описания).
     val accentBackground = posterAccent?.copy(alpha = if (isSystemInDarkTheme()) 0.55f else 0.38f)
 
+    // Со стеклянной верхней полосой контент проезжает ПОД ней (и виден размытым), поэтому место
+    // под полосу резервируется внутри прокрутки, а не у окна прокрутки. Строку состояния при этом
+    // закрывает сама полоса - она непрозрачна для резкой картинки.
+    val topBarReserve = statusBarsTopDp + TOP_BAR_ROW_HEIGHT - TOP_BAR_OVERLAP
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .let { if (glass != null) it.glassBackdropSource(glass) else it }
             // Подложка цветом фильма рисуется на всю площадь, включая полосу под верхней панелью:
             // панель скруглена снизу, и в её углах должен просвечивать цвет фильма, а не чёрный
             // фон экрана. Подрезать подложку по верхнему отступу пробовали - углы становились
@@ -570,8 +593,9 @@ private fun DetailsContent(
             // scroll position.
             // Минус скругление: фанарт заходит под полосу ровно на высоту её углов, так что в
             // углах оказывается картинка, а полоса садится на неё, а не висит отдельной плашкой.
-            .padding(top = statusBarsTopDp + TOP_BAR_ROW_HEIGHT - TOP_BAR_OVERLAP)
+            .padding(top = if (glass == null) topBarReserve else 0.dp)
             .verticalScroll(detailsScrollState)
+            .padding(top = if (glass != null) topBarReserve else 0.dp)
             .padding(horizontal = cutoutHorizontalDp)
     ) {
         val haptics = LocalHapticFeedback.current

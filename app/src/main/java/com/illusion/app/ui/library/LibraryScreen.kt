@@ -260,7 +260,8 @@ fun LibraryScreen(
     // runs once something below applies glassBackdropSource/glassSurface, which are gated on the
     // setting instead.
     val glassBackdropState = rememberGlassBackdropState()
-    val glassEffectEnabled = com.illusion.app.ui.common.LocalGlassEffectEnabled.current
+    val glassEffectEnabled = com.illusion.app.ui.common.isGlassActive()
+    val bottomBarOverlap = com.illusion.app.ui.common.LocalBottomBarOverlap.current
 
     // The former TopAppBar's content, manually laid out (no TopAppBar composable - see this
     // function's own top comment for why) - rendered as the grid's own first item so it's
@@ -405,7 +406,9 @@ fun LibraryScreen(
             AnimatedVisibility(
                 visible = showScrollToTop,
                 enter = fadeIn() + scaleIn(),
-                exit = fadeOut() + scaleOut()
+                exit = fadeOut() + scaleOut(),
+                // Стеклянная панель вкладок лежит поверх экрана - кнопку поднимаем над ней.
+                modifier = Modifier.padding(bottom = bottomBarOverlap)
             ) {
                 val haptics = LocalHapticFeedback.current
                 // Circular, not the default M3 rounded-square FAB shape - matches every other
@@ -429,12 +432,20 @@ fun LibraryScreen(
                     // paired with the modifier below. With the effect off (default), stay fully
                     // opaque like a normal FAB - a half-see-through button with nothing blurred
                     // behind it just looks washed out, not "glass".
+                    // Со стеклом кнопка - то же стекло, что и капсула вкладок под ней: та же
+                    // тонировка, размытие и преломление. Цветная стеклянная
+                    // кнопка рядом с нейтральной капсулой выглядела чужой.
                     containerColor = if (glassEffectEnabled) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)
+                        androidx.compose.ui.graphics.Color.Transparent
                     } else {
                         MaterialTheme.colorScheme.primary
                     },
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    // Стрелка - цветом акцента, как выбранная вкладка на капсуле.
+                    contentColor = if (glassEffectEnabled) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onPrimary
+                    },
                     elevation = if (glassEffectEnabled) {
                         // Zero elevation only needed for the glass look - Material3's default FAB
                         // shadow on this device rasterizes as a visible faceted octagon rather than
@@ -452,10 +463,12 @@ fun LibraryScreen(
                         androidx.compose.material3.FloatingActionButtonDefaults.elevation()
                     },
                     modifier = if (glassEffectEnabled) {
-                        Modifier.glassSurface(
+                        // 4.dp - правый край кнопки на одной линии с правым краем капсулы.
+                        Modifier.padding(end = 4.dp).glassSurface(
                             glassBackdropState,
-                            blurRadiusPx = 14f,
-                            refractionStrength = 0.7f
+                            blurRadiusPx = 22f,
+                            refractionStrength = 1.1f,
+                            tint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.46f)
                         )
                     } else {
                         Modifier
@@ -471,8 +484,9 @@ fun LibraryScreen(
         // before the first emission lands would otherwise hard-cut from spinner to grid with no
         // animation of its own once the (separately animated) tab-switch transition has already
         // finished playing.
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
         Box(
-            modifier = Modifier.fillMaxSize().padding(innerPadding).let {
+            modifier = Modifier.fillMaxSize().let {
                 if (glassEffectEnabled) it.glassBackdropSource(glassBackdropState) else it
             }
         ) {
@@ -531,7 +545,7 @@ fun LibraryScreen(
                     modifier = Modifier.fillMaxSize().focusGroup(),
                     // 8.dp снизу прижимали последний ряд вплотную к панели навигации, а кнопка
                     // «наверх» лежала прямо на его подписях.
-                    contentPadding = PaddingValues(bottom = 88.dp, start = gridStartPadding, end = gridEndPadding)
+                    contentPadding = PaddingValues(bottom = 88.dp + bottomBarOverlap, start = gridStartPadding, end = gridEndPadding)
                 ) {
                     // The header rides away with the rest of the scroll (see this function's
                     // top comment) - full-width span so it doesn't get squeezed into one column.
@@ -560,6 +574,7 @@ fun LibraryScreen(
                 }
             }
         }
+        }
         // The header carries the status-bar/cutout inset (see its own comment above) but only
         // while it's actually the topmost visible content - it's the grid's own first item, so
         // scrolling past it rides it away like everything else, and the poster cards that take
@@ -567,11 +582,19 @@ fun LibraryScreen(
         // scrolled up under the transparent status bar sat directly behind the system icons with
         // no scrim, unreadable either way. A plain opaque strip pinned above the grid, sized to
         // the same inset, covers it regardless of scroll position.
+        // Со стеклом - не глухая, а матовая: карточки, уезжающие под строку состояния, видны
+        // размытыми. Полоса стоит вне записываемого слоя - иначе она размывала бы саму себя.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .windowInsetsTopHeight(topBarInsets)
-                .background(MaterialTheme.colorScheme.background)
+                .let {
+                    if (glassEffectEnabled) {
+                        with(com.illusion.app.ui.common.GlassBars) { it.top(glassBackdropState) }
+                    } else {
+                        it.background(MaterialTheme.colorScheme.background)
+                    }
+                }
                 .align(Alignment.TopCenter)
         )
         }

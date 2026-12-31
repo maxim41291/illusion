@@ -104,7 +104,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
-import androidx.compose.material3.AlertDialog
+import com.illusion.app.ui.common.AlertDialog
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.material3.Card

@@ -1,5 +1,6 @@
 package com.illusion.app.ui.collection
 
+import com.illusion.app.ui.common.glassBackdropSource
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -58,11 +59,14 @@ fun CollectionScreen(
     )
     val items by viewModel.items.collectAsState()
 
+    val glass = com.illusion.app.ui.common.rememberScreenGlass()
     Scaffold(
         modifier = modifier,
         contentWindowInsets = com.illusion.app.ui.common.tvSafeContentWindowInsets(WindowInsets.safeDrawing),
         topBar = {
             TopAppBar(
+                modifier = with(com.illusion.app.ui.common.GlassBars) { Modifier.top(glass) },
+                colors = com.illusion.app.ui.common.glassTopAppBarColors(glass),
                 windowInsets = com.illusion.app.ui.common.rememberLatchedStatusBarsInsets(),
                 title = {
                     Column {
@@ -92,11 +96,17 @@ fun CollectionScreen(
             )
         }
     ) { innerPadding ->
-        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+        // Со стеклом сетка заходит под верхнюю панель: отступ под неё - внутри прокрутки.
+        val topUnderBar = if (glass != null) innerPadding.calculateTopPadding() else 0.dp
+        Box(
+            modifier = Modifier.fillMaxSize().padding(
+                if (glass == null) innerPadding else PaddingValues(bottom = innerPadding.calculateBottomPadding())
+            )
+        ) {
             LazyVerticalGrid(
                 columns = posterGridColumns(),
-                modifier = Modifier.fillMaxSize().focusGroup(),
-                contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 88.dp)
+                modifier = Modifier.fillMaxSize().let { if (glass != null) it.glassBackdropSource(glass) else it }.focusGroup(),
+                contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = topUnderBar, bottom = 88.dp)
             ) {
                 items(items, key = { it.stableId }) { item ->
                     PosterCard(
