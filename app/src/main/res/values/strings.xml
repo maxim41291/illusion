@@ -61,6 +61,7 @@
     <string name="home_new_content_banner_action">Обновить библиотеку</string>
     <string name="home_new_content_banner_dismiss">Скрыть</string>
     <string name="home_collections">Коллекции</string>
+    <string name="collection_position">%1$d из %2$d</string>
     <string name="collection_movie_count">Фильмы: %1$d</string>
     <string name="home_collection_item_count">%1$d</string>
     <string name="home_random_picks_refresh">Перемешать подборку</string>
