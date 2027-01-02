@@ -18,7 +18,7 @@ class CollectionViewModel(
     /** Папочная коллекция («<Название> (Коллекция)» на NAS) - тот же источник, что и у ряда «Коллекции» на главной. */
     val items: StateFlow<List<MediaItemEntity>> = libraryRepository
         .observeByFolderCollection(name)
-        .map { list -> list.sortedBy { it.year ?: Int.MAX_VALUE } }
+        .map { list -> list.sortedWith(com.illusion.app.data.local.entity.byReleaseDate) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     companion object {

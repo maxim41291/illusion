@@ -115,11 +115,11 @@ class DetailsViewModel(
             // MediaRow/PosterCard dim it and label it "Смотрите сейчас" instead of hiding it.
             val collection = item.collectionName
                 ?.let { libraryRepository.observeByCollection(it).first() }
-                ?.sortedBy { it.year ?: Int.MAX_VALUE }
+                ?.sortedWith(com.illusion.app.data.local.entity.byReleaseDate)
                 ?: emptyList()
             val folderCollection = item.folderCollectionName
                 ?.let { libraryRepository.observeByFolderCollection(it).first() }
-                ?.sortedBy { it.year ?: Int.MAX_VALUE }
+                ?.sortedWith(com.illusion.app.data.local.entity.byReleaseDate)
                 ?: emptyList()
             val episodes = item.seriesStableId
                 ?.let { libraryRepository.observeEpisodes(it).first() }

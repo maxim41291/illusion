@@ -108,3 +108,21 @@ data class MediaItemEntity(
 /** True if any sidecar subtitle file follows the "forced" naming convention (e.g. "Movie.forced.srt") - the file itself isn't parsed, just its name. */
 val MediaItemEntity.hasForcedSubtitles: Boolean
     get() = subtitlePaths.any { it.substringAfterLast('\\').contains("forced", ignoreCase = true) }
+
+private val ISO_DATE = Regex("""\d{4}-\d{2}-\d{2}""")
+
+/**
+ * Ключ для расстановки по дате выхода: полная дата из .nfo (`yyyy-MM-dd`), а не один год - два
+ * фильма одного года иначе вставали как попало (части одной франшизы, вышедшие в один год, шли
+ * не по порядку). Если полной даты нет, фильм встаёт в конец своего года; без года - в самый конец.
+ */
+val MediaItemEntity.releaseSortKey: String
+    get() {
+        val date = premiered?.trim()?.take(10)?.takeIf { ISO_DATE.matches(it) }
+        if (date != null) return date
+        val y = year ?: return "9999-99-99"
+        return "%04d-99-99".format(y)
+    }
+
+/** Порядок по дате выхода, от ранних к поздним; при равенстве - по названию. */
+val byReleaseDate: Comparator<MediaItemEntity> = compareBy({ it.releaseSortKey }, { it.title })
