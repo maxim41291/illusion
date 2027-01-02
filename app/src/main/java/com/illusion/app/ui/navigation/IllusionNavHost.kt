@@ -63,6 +63,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.collectAsState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -189,16 +194,35 @@ private fun GlassTabBar(
                 motion[1] = if (selectedIndex > motion[0]) 1 else 0
                 motion[0] = selectedIndex
             }
+            // Реакция на палец: под касанием капля подрастает и светлеет, а если палец повести
+            // вбок - тянется за ним (передний край по-прежнему быстрее заднего) и, когда палец
+            // отпущен, садится на ближайшую вкладку.
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val insetPx = with(density) { inset.toPx() }
+            val itemPx = with(density) { itemWidth.toPx() }
+            var dragX by remember { androidx.compose.runtime.mutableStateOf<Float?>(null) }
+            var pressed by remember { androidx.compose.runtime.mutableStateOf(false) }
+            val dragCenter = dragX?.coerceIn(insetPx + itemPx / 2f, insetPx + itemPx * (bottomTabs.size - 0.5f))
             val movingRight = motion[1] == 1
-            val fast = 520f
-            val slow = 210f
+            val fast = if (dragCenter != null) 1100f else 520f
+            val slow = if (dragCenter != null) 420f else 210f
+            val dropScale by androidx.compose.animation.core.animateFloatAsState(
+                targetValue = if (pressed && !economical) 1.1f else 1f,
+                animationSpec = androidx.compose.animation.core.spring(0.5f, 520f),
+                label = "tabDropScale"
+            )
+            val dropGlow by androidx.compose.animation.core.animateFloatAsState(
+                targetValue = if (pressed) 0.34f else 0.22f,
+                animationSpec = tween(if (economical) 0 else 160),
+                label = "tabDropGlow"
+            )
             val left by androidx.compose.animation.core.animateDpAsState(
-                targetValue = inset + itemWidth * selectedIndex,
+                targetValue = if (dragCenter != null) with(density) { (dragCenter - itemPx / 2f).toDp() } else inset + itemWidth * selectedIndex,
                 animationSpec = androidx.compose.animation.core.spring(0.72f, if (movingRight) slow else fast),
                 label = "tabDropLeft"
             )
             val right by androidx.compose.animation.core.animateDpAsState(
-                targetValue = inset + itemWidth * (selectedIndex + 1),
+                targetValue = if (dragCenter != null) with(density) { (dragCenter + itemPx / 2f).toDp() } else inset + itemWidth * (selectedIndex + 1),
                 animationSpec = androidx.compose.animation.core.spring(0.72f, if (movingRight) fast else slow),
                 label = "tabDropRight"
             )
@@ -208,8 +232,12 @@ private fun GlassTabBar(
                     .offset(x = left)
                     .width((right - left).coerceAtLeast(0.dp))
                     .fillMaxHeight()
+                    .graphicsLayer {
+                        scaleX = dropScale
+                        scaleY = dropScale
+                    }
                     .clip(capsule)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = dropGlow))
                     .border(
                         1.dp,
                         androidx.compose.ui.graphics.Brush.verticalGradient(
@@ -218,9 +246,49 @@ private fun GlassTabBar(
                         capsule
                     )
             )
-            Row(modifier = Modifier.fillMaxSize().padding(horizontal = inset)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    // Нажатие отслеживается на первом проходе и ничего не поглощает: вкладки ниже
+                    // получают свои нажатия как раньше.
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                            pressed = true
+                            try {
+                                do {
+                                    val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                                } while (event.changes.any { it.pressed })
+                            } finally {
+                                pressed = false
+                            }
+                        }
+                    }
+                    .pointerInput(insetPx, itemPx) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { start -> dragX = start.x },
+                            onDragCancel = { dragX = null },
+                            onDragEnd = {
+                                val x = dragX
+                                dragX = null
+                                if (x != null) {
+                                    onSelect(((x - insetPx) / itemPx).toInt().coerceIn(0, bottomTabs.lastIndex))
+                                }
+                            }
+                        ) { change, delta ->
+                            change.consume()
+                            if (delta != 0f) motion[1] = if (delta > 0f) 1 else 0
+                            dragX = change.position.x
+                        }
+                    }
+                    .padding(horizontal = inset)
+            ) {
                 bottomTabs.forEachIndexed { index, tab ->
-                    val selected = index == selectedIndex
+                    val selected = if (dragCenter != null) {
+                        index == ((dragCenter - insetPx) / itemPx).toInt().coerceIn(0, bottomTabs.lastIndex)
+                    } else {
+                        index == selectedIndex
+                    }
                     val tintColor by androidx.compose.animation.animateColorAsState(
                         if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f),
                         animationSpec = tween(if (economical) 0 else 220),
