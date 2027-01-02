@@ -464,7 +464,7 @@ fun LibraryScreen(
                     },
                     modifier = if (glassEffectEnabled) {
                         // 4.dp - правый край кнопки на одной линии с правым краем капсулы.
-                        Modifier.padding(end = 4.dp).glassSurface(
+                        with(com.illusion.app.ui.common.GlassBars) { Modifier.padding(end = 8.dp).press() }.glassSurface(
                             glassBackdropState,
                             blurRadiusPx = 22f,
                             refractionStrength = 0.42f,

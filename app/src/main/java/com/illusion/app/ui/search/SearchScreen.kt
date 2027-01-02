@@ -105,7 +105,7 @@ fun SearchScreen(
                 windowInsets = com.illusion.app.ui.common.rememberLatchedStatusBarsInsets(),
                 title = { Text(stringResource(R.string.nav_search)) },
                 actions = {
-                    androidx.compose.foundation.layout.Row(modifier = with(com.illusion.app.ui.common.GlassBars) { Modifier.control(glass, end = 10.dp) }) {
+                    com.illusion.app.ui.common.GlassControl(glass, end = 10.dp) {
                         com.illusion.app.ui.common.TooltipIconButton(stringResource(R.string.favorites_title), Icons.Default.Favorite, onOpenFavorites)
                         com.illusion.app.ui.common.TooltipIconButton(stringResource(R.string.history_title), Icons.Default.History, onOpenHistory)
                         com.illusion.app.ui.common.TooltipIconButton(stringResource(R.string.downloads_title), Icons.Default.Download, onOpenDownloads)

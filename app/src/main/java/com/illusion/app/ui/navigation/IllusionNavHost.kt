@@ -168,6 +168,9 @@ private fun GlassTabBar(
 ) {
     val capsule = androidx.compose.foundation.shape.RoundedCornerShape(50)
     val economical = com.illusion.app.ui.common.LocalEconomicalMode.current
+    // Подписи и значки берут цвет от тона стекла (он следует за яркостью того, что под панелью),
+    // а не от темы: над светлым постером стекло светлеет, и подписи становятся тёмными.
+    val tone = com.illusion.app.ui.common.rememberGlassTone(glass)
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -183,7 +186,8 @@ private fun GlassTabBar(
                     shape = capsule,
                     blurRadiusPx = 22f,
                     refractionStrength = 0.42f,
-                    tint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = com.illusion.app.ui.common.glassLiquidTintAlpha())
+                    tint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = com.illusion.app.ui.common.glassLiquidTintAlpha()),
+                    tone = tone
                 )
         ) {
             val inset = 6.dp
@@ -290,7 +294,11 @@ private fun GlassTabBar(
                         index == selectedIndex
                     }
                     val tintColor by androidx.compose.animation.animateColorAsState(
-                        if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f),
+                        if (selected) {
+                            tone?.accent(MaterialTheme.colorScheme.primary) ?: MaterialTheme.colorScheme.primary
+                        } else {
+                            (tone?.onGlass() ?: MaterialTheme.colorScheme.onSurface).copy(alpha = 0.82f)
+                        },
                         animationSpec = tween(if (economical) 0 else 220),
                         label = "tabTint"
                     )

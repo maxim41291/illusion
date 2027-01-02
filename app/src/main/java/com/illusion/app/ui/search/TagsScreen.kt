@@ -64,7 +64,7 @@ fun TagsScreen(
                 windowInsets = com.illusion.app.ui.common.rememberLatchedStatusBarsInsets(),
                 title = { Text(stringResource(R.string.tags_title)) },
                 navigationIcon = {
-                    androidx.compose.foundation.layout.Box(modifier = with(com.illusion.app.ui.common.GlassBars) { Modifier.control(glass, start = 8.dp, end = 4.dp) }) {
+                    com.illusion.app.ui.common.GlassControl(glass, start = 12.dp, end = 8.dp) {
                         com.illusion.app.ui.common.TvAwareIconButton(onClick = onBack) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.details_back))
                         }

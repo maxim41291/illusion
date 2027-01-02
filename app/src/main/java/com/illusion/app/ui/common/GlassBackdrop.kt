@@ -14,11 +14,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.asAndroidBitmap
+import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.luminance
@@ -82,6 +88,43 @@ class GlassBackdropState internal constructor(internal val layer: GraphicsLayer)
     internal var sourcePositionInRoot by mutableStateOf(Offset.Zero)
 }
 
+/**
+ * Тон одного стеклянного элемента: 0 - тёмное стекло со светлыми подписями, 1 - светлое с
+ * тёмными. Элемент сам меряет яркость того, что под ним (см. [glassSurface]), и плавно
+ * переходит между состояниями; подписи и значки внутри берут цвет отсюда, а не из темы.
+ */
+@androidx.compose.runtime.Stable
+class GlassTone internal constructor(initialLight: Float) {
+    var light by androidx.compose.runtime.mutableFloatStateOf(initialLight)
+        internal set
+
+    /** Цвет подписей и значков на этом стекле. */
+    fun onGlass(): androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.lerp(
+        androidx.compose.ui.graphics.Color(0xFFE6E0E9),
+        androidx.compose.ui.graphics.Color(0xFF1D1B20),
+        light
+    )
+
+    /** Акцентный цвет (выбранная вкладка), подтянутый так, чтобы читаться на текущем стекле. */
+    fun accent(primary: androidx.compose.ui.graphics.Color): androidx.compose.ui.graphics.Color {
+        val black = androidx.compose.ui.graphics.Color.Black
+        val white = androidx.compose.ui.graphics.Color.White
+        return if (primary.luminance() > 0.4f) {
+            androidx.compose.ui.graphics.lerp(primary, androidx.compose.ui.graphics.lerp(primary, black, 0.38f), light)
+        } else {
+            androidx.compose.ui.graphics.lerp(androidx.compose.ui.graphics.lerp(primary, white, 0.58f), primary, light)
+        }
+    }
+}
+
+/** Тон для стеклянного элемента - или null, когда стекла нет. Начальное состояние берётся из темы. */
+@Composable
+fun rememberGlassTone(state: GlassBackdropState?): GlassTone? {
+    if (state == null) return null
+    val themeDark = androidx.compose.material3.MaterialTheme.colorScheme.background.luminance() < 0.5f
+    return remember(state) { GlassTone(if (themeDark) 0f else 1f) }
+}
+
 @Composable
 fun rememberGlassBackdropState(): GlassBackdropState {
     val graphicsContext = LocalGraphicsContext.current
@@ -121,9 +164,10 @@ fun Modifier.glassSurface(
     cornerRadius: androidx.compose.ui.unit.Dp? = null,
     rimHighlight: Boolean = true,
     fadeBottom: androidx.compose.ui.unit.Dp = 0.dp,
-    tint: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.Transparent
+    tint: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.Transparent,
+    tone: GlassTone? = null
 ): Modifier = composed {
-    if (Build.VERSION.SDK_INT < 31) return@composed this@glassSurface
+    if (Build.VERSION.SDK_INT < 31) return@composed this
 
     // Эффект считается в координатах СВОЕГО слоя, поэтому у элемента собственный маленький слой:
     // в него пишется сдвинутый кусок общего снимка экрана, и уже к нему применяется эффект.
@@ -158,6 +202,14 @@ fun Modifier.glassSurface(
     val cornerPx = cornerRadius?.let { with(density) { it.toPx() } }
     val fadePx = with(density) { fadeBottom.toPx() }
     val tilt = if (rimHighlight) rememberGlassTilt() else null
+    // Размер элемента и тон, с которым собран текущий эффект: по ним отрисовка понимает, что
+    // эффект пора пересобрать (тон - uniform шейдера).
+    val built = remember { floatArrayOf(0f, 0f, -1f) }
+    if (tone != null && Build.VERSION.SDK_INT >= 33) {
+        GlassToneProbe(tone, state, backdropFill) {
+            androidx.compose.ui.geometry.Rect(myPositionInRoot, androidx.compose.ui.geometry.Size(built[0], built[1]))
+        }
+    }
     val rimPx = with(density) { 16.dp.toPx() }
     // Линза у кромки берёт картинку ИЗ-ЗА границы элемента (сжатие, а не растяжение: растянутая
     // картинка читается как мыло), поэтому кусок экрана пишется с запасом по краям. Запас кратен
@@ -167,7 +219,11 @@ fun Modifier.glassSurface(
     } else {
         0f
     }
-    this@glassSurface
+    // Именно `this` (пустой Modifier внутри composed), а не this@glassSurface: composed и так
+    // дописывает результат к цепочке, и с this@glassSurface всё, что стояло ПЕРЕД glassSurface,
+    // применялось дважды - отступы удваивались, а реакция на нажатие увеличивала элемент
+    // два раза, вторым контуром поверх первого.
+    this
         .clip(shape)
         .onGloballyPositioned { coordinates ->
             myPositionInRoot = coordinates.positionInRoot()
@@ -181,13 +237,37 @@ fun Modifier.glassSurface(
                     (cornerPx ?: (minOf(size.width, size.height) / 2f)) / scale,
                     rimPx / scale,
                     marginPx / scale,
-                    darkGlass
+                    tone?.light?.let { 1f - it } ?: if (darkGlass) 1f else 0f
                 )
+                built[0] = size.width.toFloat()
+                built[1] = size.height.toFloat()
+                built[2] = tone?.light ?: -1f
             }
         }
         .drawWithContent {
             val offset = state.sourcePositionInRoot - myPositionInRoot
             val fullSize = size
+            val tintNow = if (tone != null) {
+                // Тон сменился - пересобрать эффект с новым значением; чтение tone.light здесь
+                // же и вызывает перерисовку на каждом шаге перехода.
+                val light = tone.light
+                if (light != built[2] && built[0] > 0f) {
+                    localLayer.renderEffect = buildGlassRenderEffect(
+                        built[0] / scale,
+                        built[1] / scale,
+                        blurRadiusPx / scale,
+                        refractionStrength,
+                        (cornerPx ?: (minOf(built[0], built[1]) / 2f)) / scale,
+                        rimPx / scale,
+                        marginPx / scale,
+                        1f - light
+                    )
+                    built[2] = light
+                }
+                androidx.compose.ui.graphics.lerp(GLASS_TINT_DARK, GLASS_TINT_LIGHT, light).copy(alpha = tint.alpha)
+            } else {
+                tint
+            }
             val paddedSize = androidx.compose.ui.geometry.Size(
                 size.width + 2 * marginPx,
                 size.height + 2 * marginPx
@@ -206,7 +286,7 @@ fun Modifier.glassSurface(
             }
             bufferLayer.record(smallSize) {
                 drawLayer(localLayer)
-                drawRect(tint)
+                drawRect(tintNow)
                 if (fadePx > 0f) {
                     // Стекло вместе с тонировкой гаснет к нижнему краю. Буфер у слоя свой,
                     // поэтому маска действует только на него.
@@ -357,7 +437,7 @@ private fun buildGlassRenderEffect(
     cornerRadiusPx: Float,
     rimWidthPx: Float,
     marginPx: Float,
-    dark: Boolean
+    darkness: Float
 ): androidx.compose.ui.graphics.RenderEffect {
     // Два слоя: матовая середина (сильное размытие) и поверх неё - кромка-линза. Кромка берётся
     // из почти резкой картинки (размытие в несколько раз слабее), изгибается шейдером и гаснет к
@@ -390,12 +470,12 @@ private fun buildGlassRenderEffect(
     // к светлому, под тёмные подписи.
     if (Build.VERSION.SDK_INT >= 33 && liquid) {
         val tone = RuntimeShader(GLASS_TONE_AGSL)
-        tone.setFloatUniform("dark", if (dark) 1f else 0f)
+        tone.setFloatUniform("dark", darkness)
         return RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(tone, "content"), blur)
             .asComposeRenderEffect()
     }
     val gain = 0.66f
-    val lift = if (dark) 18f else 82f
+    val lift = if (darkness > 0.5f) 18f else 82f
     val color = android.graphics.ColorMatrix().apply { setSaturation(1.55f) }
     color.postConcat(
         android.graphics.ColorMatrix(
@@ -476,13 +556,15 @@ half4 main(float2 coord) {
     l = dot(rgb, float3(0.2126, 0.7152, 0.0722));
     float knee = 0.2;
     float cap = 0.38;
-    float x = dark > 0.5 ? l : 1.0 - l;
-    float y = x < knee ? x : knee + (cap - knee) * (1.0 - exp(-(x - knee) / (cap - knee)));
-    if (dark > 0.5) {
-        rgb = rgb * (y / max(l, 0.001)) + float3(0.03, 0.03, 0.03);
-    } else {
-        rgb = rgb + float3(x - y, x - y, x - y);
-    }
+    // Тёмное стекло: светлое прижато к потолку. Светлое стекло: тёмное поднято до пола.
+    // dark между 0 и 1 - переход между ними, пока стекло перекрашивается.
+    float xd = l;
+    float yd = xd < knee ? xd : knee + (cap - knee) * (1.0 - exp(-(xd - knee) / (cap - knee)));
+    float3 darkGlass = rgb * (yd / max(l, 0.001)) + float3(0.03, 0.03, 0.03);
+    float xl = 1.0 - l;
+    float yl = xl < knee ? xl : knee + (cap - knee) * (1.0 - exp(-(xl - knee) / (cap - knee)));
+    float3 lightGlass = rgb + float3(xl - yl, xl - yl, xl - yl);
+    rgb = mix(lightGlass, darkGlass, clamp(dark, 0.0, 1.0));
     return half4(clamp(rgb, 0.0, 1.0), 1.0) * c.a;
 }
 """
@@ -493,6 +575,162 @@ half4 main(float2 coord) {
  */
 fun glassLiquidTintAlpha(): Float = if (Build.VERSION.SDK_INT >= 33) 0.16f else 0.46f
 
+private val GLASS_TINT_DARK = androidx.compose.ui.graphics.Color(0xFF2B2930)
+private val GLASS_TINT_LIGHT = androidx.compose.ui.graphics.Color(0xFFF3EDF7)
+
+/**
+ * Проба яркости под стеклянным элементом. Несколько раз в секунду кусок общего снимка экрана
+ * под элементом пишется в маленький слой (в 8 раз меньше по стороне), читается обратно и
+ * усредняется. Над светлым стекло уходит в светлое, над тёмным - в тёмное; между порогами
+ * остаётся как было, чтобы не мигать на границе. На неподвижном экране пробы редеют.
+ */
+@Composable
+private fun GlassToneProbe(
+    tone: GlassTone,
+    state: GlassBackdropState,
+    backdropFill: androidx.compose.ui.graphics.Color,
+    bounds: () -> androidx.compose.ui.geometry.Rect
+) {
+    val graphicsContext = LocalGraphicsContext.current
+    val probe = remember { graphicsContext.createGraphicsLayer() }
+    DisposableEffect(probe) {
+        onDispose { graphicsContext.releaseGraphicsLayer(probe) }
+    }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
+    androidx.compose.runtime.LaunchedEffect(tone, state) {
+        val animated = androidx.compose.animation.core.Animatable(tone.light)
+        var target = tone.light
+        var lastLuminance = -1f
+        var quiet = 0
+        var pixels = IntArray(0)
+        while (true) {
+            // Пока картинка под стеклом меняется - проба каждые 150 мс; после полутора секунд без
+            // изменений - раз в 600 мс. Узнать о прокрутке иначе нельзя: общий снимок хранит
+            // ссылки на слои содержимого, и при прокрутке сам не перезаписывается.
+            kotlinx.coroutines.delay(if (quiet >= 10) 600 else 150)
+            val rect = bounds()
+            if (rect.width < 8f || rect.height < 8f) continue
+            val w = (rect.width / 8f).toInt().coerceAtLeast(1)
+            val h = (rect.height / 8f).toInt().coerceAtLeast(1)
+            val offset = state.sourcePositionInRoot - rect.topLeft
+            probe.record(density, layoutDirection, androidx.compose.ui.unit.IntSize(w, h)) {
+                drawRect(backdropFill)
+                scale(w / rect.width, h / rect.height, pivot = Offset.Zero) {
+                    translate(offset.x, offset.y) {
+                        drawLayer(state.layer)
+                    }
+                }
+            }
+            val luminance = runCatching {
+                val shot = probe.toImageBitmap()
+                val raw = shot.asAndroidBitmap()
+                val bitmap = if (raw.config == android.graphics.Bitmap.Config.HARDWARE) {
+                    raw.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                } else {
+                    raw
+                }
+                val count = bitmap.width * bitmap.height
+                if (pixels.size < count) pixels = IntArray(count)
+                bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                var sum = 0.0
+                for (i in 0 until count) {
+                    val p = pixels[i]
+                    sum += 0.2126 * ((p shr 16) and 0xFF) + 0.7152 * ((p shr 8) and 0xFF) + 0.0722 * (p and 0xFF)
+                }
+                (sum / count / 255.0).toFloat()
+            }.getOrNull() ?: continue
+            quiet = if (kotlin.math.abs(luminance - lastLuminance) < 0.004f) quiet + 1 else 0
+            lastLuminance = luminance
+            val next = when {
+                luminance > 0.6f -> 1f
+                luminance < 0.46f -> 0f
+                else -> target
+            }
+            if (next != target) {
+                target = next
+                launch {
+                    animated.animateTo(next, androidx.compose.animation.core.tween(320)) { tone.light = value }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Стеклянная капсула с кнопками для верхней панели: стекло, реакция на палец и цвет значков,
+ * который следует за тоном стекла. Без стекла ([state] == null) - обычная строка без отступов.
+ */
+@Composable
+fun GlassControl(
+    state: GlassBackdropState?,
+    start: androidx.compose.ui.unit.Dp = 0.dp,
+    end: androidx.compose.ui.unit.Dp = 0.dp,
+    spacing: androidx.compose.ui.unit.Dp = 0.dp,
+    content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit
+) {
+    val tone = rememberGlassTone(state)
+    androidx.compose.foundation.layout.Row(
+        modifier = Modifier.glassControl(state, start, end, tone),
+        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(spacing),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+    ) {
+        if (tone != null) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.material3.LocalContentColor provides tone.onGlass()
+            ) { content() }
+        } else {
+            content()
+        }
+    }
+}
+
+/**
+ * Реакция стекла на палец: под касанием элемент с пружиной подрастает и светлеет, при отпускании
+ * возвращается. Нажатие отслеживается на первом проходе и ничего не поглощает - кнопки внутри
+ * получают свои нажатия как раньше. Ставится ПЕРЕД [glassSurface]; [shape] - его же форма.
+ */
+fun Modifier.glassPress(shape: Shape = CircleShape): Modifier = composed {
+    var pressed by remember { mutableStateOf(false) }
+    val scale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (pressed) 1.09f else 1f,
+        animationSpec = androidx.compose.animation.core.spring(0.45f, 600f),
+        label = "glassPressScale"
+    )
+    val glow by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (pressed) 0.12f else 0f,
+        animationSpec = androidx.compose.animation.core.tween(140),
+        label = "glassPressGlow"
+    )
+    this
+        .pointerInput(Unit) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                pressed = true
+                try {
+                    do {
+                        val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                    } while (event.changes.any { it.pressed })
+                } finally {
+                    pressed = false
+                }
+            }
+        }
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .drawWithContent {
+            drawContent()
+            if (glow > 0f) {
+                drawOutline(
+                    outline = shape.createOutline(size, layoutDirection, this),
+                    color = androidx.compose.ui.graphics.Color.White.copy(alpha = glow)
+                )
+            }
+        }
+}
+
 /**
  * Стеклянная капсула под кнопки верхней панели (назад, действия): с линзой у кромки и бликом,
  * как панель вкладок. Сама панель остаётся мягкой дымкой, стекло - это элементы управления
@@ -501,16 +739,18 @@ fun glassLiquidTintAlpha(): Float = if (Build.VERSION.SDK_INT >= 33) 0.16f else 
 fun Modifier.glassControl(
     state: GlassBackdropState?,
     start: androidx.compose.ui.unit.Dp = 0.dp,
-    end: androidx.compose.ui.unit.Dp = 0.dp
+    end: androidx.compose.ui.unit.Dp = 0.dp,
+    tone: GlassTone? = null
 ): Modifier = composed {
     if (state == null) {
         this
     } else {
-        padding(start = start, end = end).glassSurface(
+        padding(start = start, end = end).glassPress().glassSurface(
             state,
             blurRadiusPx = 22f,
             refractionStrength = 0.42f,
-            tint = androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = glassLiquidTintAlpha())
+            tint = androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = glassLiquidTintAlpha()),
+            tone = tone
         )
     }
 }
@@ -663,11 +903,7 @@ private fun DialogBlurBehind() {
 object GlassBars {
     fun Modifier.top(state: GlassBackdropState?): Modifier = glassBar(state)
 
-    fun Modifier.control(
-        state: GlassBackdropState?,
-        start: androidx.compose.ui.unit.Dp = 0.dp,
-        end: androidx.compose.ui.unit.Dp = 0.dp
-    ): Modifier = glassControl(state, start, end)
+    fun Modifier.press(): Modifier = glassPress()
 }
 
 /**
