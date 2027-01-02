@@ -177,8 +177,8 @@ private fun GlassTabBar(
                     glass,
                     shape = capsule,
                     blurRadiusPx = 22f,
-                    refractionStrength = 1.1f,
-                    tint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.46f)
+                    refractionStrength = 0.42f,
+                    tint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = com.illusion.app.ui.common.glassLiquidTintAlpha())
                 )
         ) {
             val inset = 6.dp

@@ -157,6 +157,15 @@ fun Modifier.glassSurface(
     val density = androidx.compose.ui.platform.LocalDensity.current
     val cornerPx = cornerRadius?.let { with(density) { it.toPx() } }
     val fadePx = with(density) { fadeBottom.toPx() }
+    val rimPx = with(density) { 16.dp.toPx() }
+    // Линза у кромки берёт картинку ИЗ-ЗА границы элемента (сжатие, а не растяжение: растянутая
+    // картинка читается как мыло), поэтому кусок экрана пишется с запасом по краям. Запас кратен
+    // масштабу, чтобы уменьшенный буфер ложился обратно без дробного сдвига.
+    val marginPx = if (Build.VERSION.SDK_INT >= 33 && refractionStrength > 0f) {
+        kotlin.math.ceil(refractionStrength * rimPx * 1.3f / scale) * scale
+    } else {
+        0f
+    }
     this@glassSurface
         .clip(shape)
         .onGloballyPositioned { coordinates ->
@@ -169,7 +178,8 @@ fun Modifier.glassSurface(
                     blurRadiusPx / scale,
                     refractionStrength,
                     (cornerPx ?: (minOf(size.width, size.height) / 2f)) / scale,
-                    with(density) { 16.dp.toPx() } / scale,
+                    rimPx / scale,
+                    marginPx / scale,
                     darkGlass
                 )
             }
@@ -177,14 +187,18 @@ fun Modifier.glassSurface(
         .drawWithContent {
             val offset = state.sourcePositionInRoot - myPositionInRoot
             val fullSize = size
+            val paddedSize = androidx.compose.ui.geometry.Size(
+                size.width + 2 * marginPx,
+                size.height + 2 * marginPx
+            )
             val smallSize = androidx.compose.ui.unit.IntSize(
-                kotlin.math.ceil(size.width / scale).toInt().coerceAtLeast(1),
-                kotlin.math.ceil(size.height / scale).toInt().coerceAtLeast(1)
+                kotlin.math.ceil(paddedSize.width / scale).toInt().coerceAtLeast(1),
+                kotlin.math.ceil(paddedSize.height / scale).toInt().coerceAtLeast(1)
             )
             localLayer.record(smallSize) {
                 scale(1f / scale, 1f / scale, pivot = Offset.Zero) {
-                    drawRect(backdropFill, size = fullSize)
-                    translate(offset.x, offset.y) {
+                    drawRect(backdropFill, size = paddedSize)
+                    translate(offset.x + marginPx, offset.y + marginPx) {
                         drawLayer(state.layer)
                     }
                 }
@@ -205,8 +219,11 @@ fun Modifier.glassSurface(
                     )
                 }
             }
-            scale(fullSize.width / smallSize.width, fullSize.height / smallSize.height, pivot = Offset.Zero) {
-                drawLayer(bufferLayer)
+            // Запас по краям остаётся за пределами элемента и срезается clip(shape) выше.
+            translate(-marginPx, -marginPx) {
+                scale(paddedSize.width / smallSize.width, paddedSize.height / smallSize.height, pivot = Offset.Zero) {
+                    drawLayer(bufferLayer)
+                }
             }
             drawContent()
             if (rimHighlight) {
@@ -233,29 +250,44 @@ private fun buildGlassRenderEffect(
     refractionStrength: Float,
     cornerRadiusPx: Float,
     rimWidthPx: Float,
+    marginPx: Float,
     dark: Boolean
 ): androidx.compose.ui.graphics.RenderEffect {
-    // Порядок: преломление по резкой картинке -> размытие -> цвет. Размывать до преломления
-    // нельзя: к этому моменту края, которые оно должно изгибать, уже стёрты.
-    val refraction = if (Build.VERSION.SDK_INT >= 33 && refractionStrength > 0f) {
+    // Два слоя: матовая середина (сильное размытие) и поверх неё - кромка-линза. Кромка берётся
+    // из почти резкой картинки (размытие в несколько раз слабее), изгибается шейдером и гаснет к
+    // середине собственной альфой. Раньше преломление шло ДО общего размытия, и изгиб у края
+    // замыливался вместе со всем остальным - линзы почти не было видно.
+    val liquid = Build.VERSION.SDK_INT >= 33 && refractionStrength > 0f
+    // У «жидкого» стекла середина почти прозрачная: размытие в разы слабее матового, фон под ним
+    // узнаётся. Читаемость подписей держит не муть, а тон по фону (GLASS_TONE_AGSL ниже).
+    val centerBlurPx = if (liquid) (blurRadiusPx * 0.5f).coerceAtLeast(1f) else blurRadiusPx
+    val frosted = RenderEffect.createBlurEffect(centerBlurPx, centerBlurPx, Shader.TileMode.CLAMP)
+    val blur = if (liquid) {
         val shader = RuntimeShader(GLASS_REFRACTION_AGSL)
         shader.setFloatUniform("size", widthPx, heightPx)
+        shader.setFloatUniform("origin", marginPx, marginPx)
         shader.setFloatUniform("radius", cornerRadiusPx)
         shader.setFloatUniform("rim", rimWidthPx)
         shader.setFloatUniform("strength", refractionStrength)
-        RenderEffect.createRuntimeShaderEffect(shader, "content")
+        val rimBlurPx = (blurRadiusPx * 0.15f).coerceAtLeast(1f)
+        val lens = RenderEffect.createChainEffect(
+            RenderEffect.createRuntimeShaderEffect(shader, "content"),
+            RenderEffect.createBlurEffect(rimBlurPx, rimBlurPx, Shader.TileMode.CLAMP)
+        )
+        RenderEffect.createBlendModeEffect(frosted, lens, android.graphics.BlendMode.SRC_OVER)
     } else {
-        null
-    }
-    val blur = if (refraction != null) {
-        RenderEffect.createBlurEffect(blurRadiusPx, blurRadiusPx, refraction, Shader.TileMode.CLAMP)
-    } else {
-        RenderEffect.createBlurEffect(blurRadiusPx, blurRadiusPx, Shader.TileMode.CLAMP)
+        frosted
     }
     // Сочнее оригинала, а яркость сжата в середину диапазона: чёрное приподнято (иначе на чёрной
     // теме стекло неотличимо от тёмной панели), а белое приглушено - над светлым постером или
     // снегом светлые подписи на стекле иначе терялись. В светлой теме - зеркально: всё уводится
     // к светлому, под тёмные подписи.
+    if (Build.VERSION.SDK_INT >= 33 && liquid) {
+        val tone = RuntimeShader(GLASS_TONE_AGSL)
+        tone.setFloatUniform("dark", if (dark) 1f else 0f)
+        return RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(tone, "content"), blur)
+            .asComposeRenderEffect()
+    }
     val gain = 0.66f
     val lift = if (dark) 18f else 82f
     val color = android.graphics.ColorMatrix().apply { setSaturation(1.55f) }
@@ -275,12 +307,16 @@ private fun buildGlassRenderEffect(
 
 /**
  * Преломление у кромки скруглённого прямоугольника (круг и капсула - его частные случаи): в полосе
- * шириной rim от края выборка сдвигается внутрь по нормали к контуру, тем сильнее, чем ближе к
- * краю - картинка у кромки сжимается и изгибается, как в толстом стекле. В середине - без искажений.
+ * шириной rim от края выборка сдвигается НАРУЖУ по нормали к контуру, тем сильнее, чем ближе к
+ * краю - в кромку втягивается и сжимается то, что лежит за границей элемента, как в толстом стекле
+ * (origin - запас слоя по краям, элемент начинается с этого отступа). Каналы сдвигаются на
+ * разную величину (дисперсия). Результат - только кромка: альфа падает до нуля к середине, где
+ * остаётся матовый слой, поверх которого этот накладывается.
  */
 private const val GLASS_REFRACTION_AGSL = """
 uniform shader content;
 uniform float2 size;
+uniform float2 origin;
 uniform float radius;
 uniform float rim;
 uniform float strength;
@@ -292,7 +328,7 @@ float sdRoundRect(float2 p, float2 halfSize, float r) {
 
 half4 main(float2 coord) {
     float2 halfSize = size * 0.5;
-    float2 p = coord - halfSize;
+    float2 p = coord - origin - halfSize;
     float inside = -sdRoundRect(p, halfSize, radius);
     float t = clamp(1.0 - inside / rim, 0.0, 1.0);
     float2 g = float2(
@@ -301,10 +337,52 @@ half4 main(float2 coord) {
     );
     float len = length(g);
     float2 n = len > 0.0001 ? g / len : float2(0.0, 0.0);
-    float2 shift = -n * t * t * strength * rim;
-    return content.eval(coord + shift);
+    float2 shift = n * t * t * strength * rim;
+    // Дисперсия: красный преломляется слабее, синий сильнее - у самой кромки цветная кайма.
+    half4 cr = content.eval(coord + shift * 0.93);
+    half4 cg = content.eval(coord + shift);
+    half4 cb = content.eval(coord + shift * 1.07);
+    // Альфа - маска кромки: у края линза целиком, к середине уступает матовому слою под ней.
+    // Цвет премультиплицирован (подложка непрозрачная), поэтому умножается на ту же маску.
+    float m = smoothstep(0.0, 1.0, t) * 0.92;
+    return half4(cr.r, cg.g, cb.b, 1.0) * m;
 }
 """
+
+/**
+ * Тон по фону для «жидкого» стекла. Вместо одной матрицы на всё (она делала серым и тёмное, и
+ * светлое) - кривая по яркости каждой точки: в тёмной теме тёмное и среднее проходят как есть,
+ * а светлое плавно прижимается к потолку, под которым светлые подписи ещё читаются. В светлой
+ * теме - зеркально: светлое как есть, тёмное поднимается до пола. Цвет слегка насыщается.
+ */
+private const val GLASS_TONE_AGSL = """
+uniform shader content;
+uniform float dark;
+
+half4 main(float2 coord) {
+    half4 c = content.eval(coord);
+    float3 rgb = c.rgb;
+    float l = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+    rgb = clamp(mix(float3(l, l, l), rgb, 1.3), 0.0, 1.0);
+    l = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+    float knee = 0.2;
+    float cap = 0.38;
+    float x = dark > 0.5 ? l : 1.0 - l;
+    float y = x < knee ? x : knee + (cap - knee) * (1.0 - exp(-(x - knee) / (cap - knee)));
+    if (dark > 0.5) {
+        rgb = rgb * (y / max(l, 0.001)) + float3(0.03, 0.03, 0.03);
+    } else {
+        rgb = rgb + float3(x - y, x - y, x - y);
+    }
+    return half4(clamp(rgb, 0.0, 1.0), 1.0) * c.a;
+}
+"""
+
+/**
+ * Прозрачность тонировки для «жидких» элементов (капсула вкладок, кнопка «наверх»): там, где
+ * работает тон по фону (Android 13+), плотная тонировка не нужна и только мутит стекло.
+ */
+fun glassLiquidTintAlpha(): Float = if (Build.VERSION.SDK_INT >= 33) 0.16f else 0.46f
 
 /** Слой для стекла на экране - или null, когда стекло выключено: тогда экран рисуется как раньше. */
 @Composable
