@@ -80,14 +80,18 @@ fun HistoryScreen(
                 windowInsets = com.illusion.app.ui.common.rememberLatchedStatusBarsInsets(),
                 title = { Text(stringResource(R.string.history_title)) },
                 navigationIcon = {
-                    com.illusion.app.ui.common.TvAwareIconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.details_back))
+                    androidx.compose.foundation.layout.Box(modifier = with(com.illusion.app.ui.common.GlassBars) { Modifier.control(glass, start = 8.dp, end = 4.dp) }) {
+                        com.illusion.app.ui.common.TvAwareIconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.details_back))
+                        }
                     }
                 },
                 actions = {
                     if (entries.isNotEmpty()) {
-                        com.illusion.app.ui.common.TvAwareIconButton(onClick = { showClearAllConfirm = true }) {
-                            Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.history_clear_all))
+                        androidx.compose.foundation.layout.Box(modifier = with(com.illusion.app.ui.common.GlassBars) { Modifier.control(glass, end = 10.dp) }) {
+                            com.illusion.app.ui.common.TvAwareIconButton(onClick = { showClearAllConfirm = true }) {
+                                Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.history_clear_all))
+                            }
                         }
                     }
                 }

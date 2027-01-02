@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import com.illusion.app.ui.common.glassBody
+import com.illusion.app.ui.common.glassControl
 import com.illusion.app.ui.common.glassScrollPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -169,7 +170,13 @@ fun HomeScreen(
                     // fine on phone without this.
                     // Было пять одинаково заметных иконок - они спорили и с логотипом, и между
                     // собой. Снаружи остались два частых действия, остальное ушло в меню «Ещё».
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    // Со стеклом кнопки собраны в парящую капсулу с линзой у кромки, как панель
+                    // вкладок внизу: сама верхняя панель остаётся мягкой дымкой, а стекло - это
+                    // именно элементы управления поверх неё.
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.glassControl(glass, end = 10.dp)
+                    ) {
                         com.illusion.app.ui.common.TooltipIconButton(stringResource(R.string.nav_search), Icons.Default.Search, onOpenSearch)
                         com.illusion.app.ui.common.TooltipIconButton(stringResource(R.string.favorites_title), Icons.Default.Favorite, onOpenFavorites)
                         var moreExpanded by remember { mutableStateOf(false) }

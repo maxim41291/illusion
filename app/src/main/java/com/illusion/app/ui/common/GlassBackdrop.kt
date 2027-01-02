@@ -493,6 +493,28 @@ half4 main(float2 coord) {
  */
 fun glassLiquidTintAlpha(): Float = if (Build.VERSION.SDK_INT >= 33) 0.16f else 0.46f
 
+/**
+ * Стеклянная капсула под кнопки верхней панели (назад, действия): с линзой у кромки и бликом,
+ * как панель вкладок. Сама панель остаётся мягкой дымкой, стекло - это элементы управления
+ * поверх неё. Без стекла ([state] == null) ничего не меняет, в том числе отступы.
+ */
+fun Modifier.glassControl(
+    state: GlassBackdropState?,
+    start: androidx.compose.ui.unit.Dp = 0.dp,
+    end: androidx.compose.ui.unit.Dp = 0.dp
+): Modifier = composed {
+    if (state == null) {
+        this
+    } else {
+        padding(start = start, end = end).glassSurface(
+            state,
+            blurRadiusPx = 22f,
+            refractionStrength = 0.42f,
+            tint = androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = glassLiquidTintAlpha())
+        )
+    }
+}
+
 /** Слой для стекла на экране - или null, когда стекло выключено: тогда экран рисуется как раньше. */
 @Composable
 fun rememberScreenGlass(): GlassBackdropState? {
@@ -640,6 +662,12 @@ private fun DialogBlurBehind() {
 /** Короткая запись для экранов: `with(GlassBars) { Modifier.top(glass) }` - стеклянная верхняя панель. */
 object GlassBars {
     fun Modifier.top(state: GlassBackdropState?): Modifier = glassBar(state)
+
+    fun Modifier.control(
+        state: GlassBackdropState?,
+        start: androidx.compose.ui.unit.Dp = 0.dp,
+        end: androidx.compose.ui.unit.Dp = 0.dp
+    ): Modifier = glassControl(state, start, end)
 }
 
 /**

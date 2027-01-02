@@ -102,15 +102,17 @@ fun CollectionScreen(
                 },
                 navigationIcon = {
                     val backSource = remember { MutableInteractionSource() }
-                    IconButton(
-                        onClick = onBack,
-                        interactionSource = backSource,
-                        modifier = Modifier.focusHighlight(backSource)
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.details_back)
-                        )
+                    androidx.compose.foundation.layout.Box(modifier = with(com.illusion.app.ui.common.GlassBars) { Modifier.control(glass, start = 8.dp, end = 4.dp) }) {
+                        IconButton(
+                            onClick = onBack,
+                            interactionSource = backSource,
+                            modifier = Modifier.focusHighlight(backSource)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.details_back)
+                            )
+                        }
                     }
                 }
             )
