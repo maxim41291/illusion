@@ -403,6 +403,22 @@ fun LibraryScreen(
         // dead unpainted gap between the last row and the real bar underneath it.
         contentWindowInsets = com.illusion.app.ui.common.tvSafeContentWindowInsets(),
         floatingActionButton = {
+            if (glassEffectEnabled) {
+                // Со стеклом кнопка вытекает каплей из капсулы вкладок под ней и втекает обратно.
+                val haptics = LocalHapticFeedback.current
+                com.illusion.app.ui.common.GlassBudButton(
+                    state = glassBackdropState,
+                    visible = showScrollToTop,
+                    onClick = {
+                        haptics.tick()
+                        coroutineScope.launch { gridState.animateScrollToItem(0) }
+                    },
+                    // 4.dp - правый край кнопки на одной линии с правым краем капсулы.
+                    modifier = Modifier.padding(bottom = bottomBarOverlap, end = 4.dp)
+                ) {
+                    Icon(Icons.Default.KeyboardArrowUp, contentDescription = stringResource(R.string.library_scroll_to_top))
+                }
+            } else
             AnimatedVisibility(
                 visible = showScrollToTop,
                 enter = fadeIn() + scaleIn(),

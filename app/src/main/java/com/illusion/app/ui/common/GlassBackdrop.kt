@@ -117,6 +117,123 @@ class GlassTone internal constructor(initialLight: Float) {
     }
 }
 
+/**
+ * Капсула вкладок как «док»: её границы на экране. Соседний стеклянный элемент ([GlassBudButton])
+ * по ним строит общую с капсулой форму. Панель вкладок в приложении одна, поэтому это объект,
+ * а не состояние, которое пришлось бы протаскивать через все экраны вкладок.
+ */
+object GlassDock {
+    var bounds by mutableStateOf(androidx.compose.ui.geometry.Rect.Zero)
+}
+
+/**
+ * Общая форма круга и капсулы со сглаженным стыком (гладкое объединение их функций расстояния):
+ * пока круг близко к капсуле, между ними шейка и вогнутые скругления, как у капли на
+ * поверхности; чем меньше [k], тем позже они сливаются. Координаты - в пикселях элемента.
+ * Та же формула стоит в шейдере линзы, чтобы преломление шло по настоящему контуру.
+ *
+ * Как контур ([Shape]) отдаёт только видимое: всё, что глубже пары пикселей под краем капсулы,
+ * вырезано - иначе сквозь стекло самой капсулы просвечивала бы вторая стеклянная плашка.
+ */
+class GlassBlob(
+    val cx: Float,
+    val cy: Float,
+    val r: Float,
+    val bar: androidx.compose.ui.geometry.Rect?,
+    val k: Float
+) : Shape {
+    private var cachedPath: androidx.compose.ui.graphics.Path? = null
+    private var cachedSize = androidx.compose.ui.geometry.Size.Unspecified
+
+    private fun barDistance(x: Float, y: Float): Float {
+        val bar = bar ?: return Float.MAX_VALUE
+        val halfX = bar.width / 2f
+        val halfY = bar.height / 2f
+        val rad = minOf(halfX, halfY)
+        val qx = kotlin.math.abs(x - bar.center.x) - halfX + rad
+        val qy = kotlin.math.abs(y - bar.center.y) - halfY + rad
+        return kotlin.math.hypot(maxOf(qx, 0f), maxOf(qy, 0f)) + minOf(maxOf(qx, qy), 0f) - rad
+    }
+
+    private fun distance(x: Float, y: Float): Float {
+        val circle = kotlin.math.hypot(x - cx, y - cy) - r
+        val barD = barDistance(x, y)
+        if (barD == Float.MAX_VALUE) return circle
+        val h = maxOf(k - kotlin.math.abs(circle - barD), 0f) / k
+        return minOf(circle, barD) - h * h * k * 0.25f
+    }
+
+    /** Граница между точкой снаружи и точкой внутри на строке [y]. */
+    private inline fun edge(y: Float, outside: Float, inside: Float, isInside: (Float, Float) -> Boolean): Float {
+        var out = outside
+        var inn = inside
+        repeat(12) {
+            val mid = (out + inn) / 2f
+            if (isInside(mid, y)) inn = mid else out = mid
+        }
+        return (out + inn) / 2f
+    }
+
+    override fun createOutline(
+        size: androidx.compose.ui.geometry.Size,
+        layoutDirection: androidx.compose.ui.unit.LayoutDirection,
+        density: androidx.compose.ui.unit.Density
+    ): androidx.compose.ui.graphics.Outline {
+        cachedPath?.let { if (cachedSize == size) return androidx.compose.ui.graphics.Outline.Generic(it) }
+        // Контур собирается по строкам: на каждой строке фигура - один отрезок вокруг оси круга.
+        // Подряд идущие непустые строки дают замкнутый многоугольник; после разрыва шейки их два
+        // - капля и остаток бугра на капсуле.
+        val rows = size.height.toInt()
+        val lefts = FloatArray(rows)
+        val rights = FloatArray(rows)
+        val keep = 2f
+        val path = androidx.compose.ui.graphics.Path()
+        var runStart = -1
+        for (i in 0..rows) {
+            val y = i + 0.5f
+            var filled = false
+            if (i < rows && distance(cx, y) < 0f) {
+                var left = if (distance(0f, y) < 0f) 0f else edge(y, 0f, cx) { px, py -> distance(px, py) < 0f }
+                val right = if (distance(size.width, y) < 0f) {
+                    size.width
+                } else {
+                    edge(y, size.width, cx) { px, py -> distance(px, py) < 0f }
+                }
+                if (barDistance(cx, y) < -keep) {
+                    // Строка уже под капсулой: от неё остаётся только полоска у края капсулы.
+                    val inner = if (barDistance(size.width, y) < -keep) {
+                        size.width
+                    } else {
+                        edge(y, size.width, cx) { px, py -> barDistance(px, py) < -keep }
+                    }
+                    left = maxOf(left, inner)
+                }
+                if (right - left > 0.5f) {
+                    lefts[i] = left
+                    rights[i] = right
+                    filled = true
+                }
+            }
+            if (filled) {
+                if (runStart < 0) runStart = i
+            } else if (runStart >= 0) {
+                val last = i - 1
+                // Вершины сверху и снизу - на полстроки дальше крайних строк, чтобы у круга не
+                // было срезанной макушки.
+                path.moveTo((lefts[runStart] + rights[runStart]) / 2f, runStart.toFloat())
+                for (row in runStart..last) path.lineTo(lefts[row], row + 0.5f)
+                path.lineTo((lefts[last] + rights[last]) / 2f, last + 1f)
+                for (row in last downTo runStart) path.lineTo(rights[row], row + 0.5f)
+                path.close()
+                runStart = -1
+            }
+        }
+        cachedPath = path
+        cachedSize = size
+        return androidx.compose.ui.graphics.Outline.Generic(path)
+    }
+}
+
 /** Тон для стеклянного элемента - или null, когда стекла нет. Начальное состояние берётся из темы. */
 @Composable
 fun rememberGlassTone(state: GlassBackdropState?): GlassTone? {
@@ -165,7 +282,8 @@ fun Modifier.glassSurface(
     rimHighlight: Boolean = true,
     fadeBottom: androidx.compose.ui.unit.Dp = 0.dp,
     tint: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.Transparent,
-    tone: GlassTone? = null
+    tone: GlassTone? = null,
+    blob: GlassBlob? = null
 ): Modifier = composed {
     if (Build.VERSION.SDK_INT < 31) return@composed this
 
@@ -205,9 +323,17 @@ fun Modifier.glassSurface(
     // Размер элемента и тон, с которым собран текущий эффект: по ним отрисовка понимает, что
     // эффект пора пересобрать (тон - uniform шейдера).
     val built = remember { floatArrayOf(0f, 0f, -1f) }
+    val builtBlob = remember { arrayOfNulls<Any>(1) }
     if (tone != null && Build.VERSION.SDK_INT >= 33) {
+        val blobNow by androidx.compose.runtime.rememberUpdatedState(blob)
         GlassToneProbe(tone, state, backdropFill) {
-            androidx.compose.ui.geometry.Rect(myPositionInRoot, androidx.compose.ui.geometry.Size(built[0], built[1]))
+            // У элемента с общей формой яркость меряется под самим кругом, а не под всей областью.
+            blobNow?.let { b ->
+                androidx.compose.ui.geometry.Rect(
+                    myPositionInRoot + Offset(b.cx - b.r, b.cy - b.r),
+                    androidx.compose.ui.geometry.Size(b.r * 2f, b.r * 2f)
+                )
+            } ?: androidx.compose.ui.geometry.Rect(myPositionInRoot, androidx.compose.ui.geometry.Size(built[0], built[1]))
         }
     }
     val rimPx = with(density) { 16.dp.toPx() }
@@ -237,8 +363,11 @@ fun Modifier.glassSurface(
                     (cornerPx ?: (minOf(size.width, size.height) / 2f)) / scale,
                     rimPx / scale,
                     marginPx / scale,
-                    tone?.light?.let { 1f - it } ?: if (darkGlass) 1f else 0f
+                    tone?.light?.let { 1f - it } ?: if (darkGlass) 1f else 0f,
+                    blob,
+                    scale
                 )
+                builtBlob[0] = blob
                 built[0] = size.width.toFloat()
                 built[1] = size.height.toFloat()
                 built[2] = tone?.light ?: -1f
@@ -247,11 +376,10 @@ fun Modifier.glassSurface(
         .drawWithContent {
             val offset = state.sourcePositionInRoot - myPositionInRoot
             val fullSize = size
-            val tintNow = if (tone != null) {
-                // Тон сменился - пересобрать эффект с новым значением; чтение tone.light здесь
-                // же и вызывает перерисовку на каждом шаге перехода.
-                val light = tone.light
-                if (light != built[2] && built[0] > 0f) {
+            // Тон или общая форма сменились - пересобрать эффект с новыми значениями; чтение
+            // tone.light здесь же и вызывает перерисовку на каждом шаге перехода.
+            val light = tone?.light ?: -1f
+            if ((light != built[2] || blob !== builtBlob[0]) && built[0] > 0f) {
                     localLayer.renderEffect = buildGlassRenderEffect(
                         built[0] / scale,
                         built[1] / scale,
@@ -260,10 +388,14 @@ fun Modifier.glassSurface(
                         (cornerPx ?: (minOf(built[0], built[1]) / 2f)) / scale,
                         rimPx / scale,
                         marginPx / scale,
-                        1f - light
+                        if (tone != null) 1f - light else if (darkGlass) 1f else 0f,
+                        blob,
+                        scale
                     )
                     built[2] = light
-                }
+                    builtBlob[0] = blob
+            }
+            val tintNow = if (tone != null) {
                 androidx.compose.ui.graphics.lerp(GLASS_TINT_DARK, GLASS_TINT_LIGHT, light).copy(alpha = tint.alpha)
             } else {
                 tint
@@ -437,7 +569,9 @@ private fun buildGlassRenderEffect(
     cornerRadiusPx: Float,
     rimWidthPx: Float,
     marginPx: Float,
-    darkness: Float
+    darkness: Float,
+    blob: GlassBlob? = null,
+    scale: Float = 1f
 ): androidx.compose.ui.graphics.RenderEffect {
     // Два слоя: матовая середина (сильное размытие) и поверх неё - кромка-линза. Кромка берётся
     // из почти резкой картинки (размытие в несколько раз слабее), изгибается шейдером и гаснет к
@@ -455,6 +589,21 @@ private fun buildGlassRenderEffect(
         shader.setFloatUniform("radius", cornerRadiusPx)
         shader.setFloatUniform("rim", rimWidthPx)
         shader.setFloatUniform("strength", refractionStrength)
+        val bar = blob?.bar
+        if (blob != null) {
+            // Всё в координатах уменьшенного буфера, как и остальные размеры здесь.
+            shader.setFloatUniform("blobCircle", blob.cx / scale, blob.cy / scale, blob.r / scale)
+            shader.setFloatUniform("blobK", blob.k / scale)
+        } else {
+            shader.setFloatUniform("blobCircle", 0f, 0f, 0f)
+            shader.setFloatUniform("blobK", 1f)
+        }
+        if (bar != null) {
+            shader.setFloatUniform("blobBar", bar.center.x / scale, bar.center.y / scale, bar.width / 2f / scale, bar.height / 2f / scale)
+        } else {
+            // Капсулы рядом нет - уносим её далеко, остаётся один круг.
+            shader.setFloatUniform("blobBar", 0f, 1e6f, 1f, 1f)
+        }
         val rimBlurPx = (blurRadiusPx * 0.15f).coerceAtLeast(1f)
         val lens = RenderEffect.createChainEffect(
             RenderEffect.createRuntimeShaderEffect(shader, "content"),
@@ -506,20 +655,35 @@ uniform float2 origin;
 uniform float radius;
 uniform float rim;
 uniform float strength;
+uniform float3 blobCircle;
+uniform float4 blobBar;
+uniform float blobK;
 
 float sdRoundRect(float2 p, float2 halfSize, float r) {
     float2 q = abs(p) - halfSize + float2(r, r);
     return length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
 
+// Расстояние до контура элемента; p - от его левого верхнего угла. Обычно это скруглённый
+// прямоугольник, а у элемента, сливающегося с капсулой (blobCircle.z > 0) - гладкое
+// объединение круга и капсулы, та же формула, что в GlassBlob.
+float sd(float2 p) {
+    if (blobCircle.z > 0.0) {
+        float dc = length(p - blobCircle.xy) - blobCircle.z;
+        float db = sdRoundRect(p - blobBar.xy, blobBar.zw, min(blobBar.z, blobBar.w));
+        float h = max(blobK - abs(dc - db), 0.0) / blobK;
+        return min(dc, db) - h * h * blobK * 0.25;
+    }
+    return sdRoundRect(p - size * 0.5, size * 0.5, radius);
+}
+
 half4 main(float2 coord) {
-    float2 halfSize = size * 0.5;
-    float2 p = coord - origin - halfSize;
-    float inside = -sdRoundRect(p, halfSize, radius);
+    float2 p = coord - origin;
+    float inside = -sd(p);
     float t = clamp(1.0 - inside / rim, 0.0, 1.0);
     float2 g = float2(
-        sdRoundRect(p + float2(1.0, 0.0), halfSize, radius) - sdRoundRect(p - float2(1.0, 0.0), halfSize, radius),
-        sdRoundRect(p + float2(0.0, 1.0), halfSize, radius) - sdRoundRect(p - float2(0.0, 1.0), halfSize, radius)
+        sd(p + float2(1.0, 0.0)) - sd(p - float2(1.0, 0.0)),
+        sd(p + float2(0.0, 1.0)) - sd(p - float2(0.0, 1.0))
     );
     float len = length(g);
     float2 n = len > 0.0001 ? g / len : float2(0.0, 0.0);

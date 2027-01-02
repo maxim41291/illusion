@@ -92,6 +92,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
 import com.illusion.app.ui.common.glassBackdropSource
 import com.illusion.app.ui.common.glassSurface
 import androidx.compose.ui.res.stringResource
@@ -171,6 +173,9 @@ private fun GlassTabBar(
     // Подписи и значки берут цвет от тона стекла (он следует за яркостью того, что под панелью),
     // а не от темы: над светлым постером стекло светлеет, и подписи становятся тёмными.
     val tone = com.illusion.app.ui.common.rememberGlassTone(glass)
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { com.illusion.app.ui.common.GlassDock.bounds = androidx.compose.ui.geometry.Rect.Zero }
+    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -181,6 +186,7 @@ private fun GlassTabBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(64.dp)
+                .onGloballyPositioned { com.illusion.app.ui.common.GlassDock.bounds = it.boundsInRoot() }
                 .glassSurface(
                     glass,
                     shape = capsule,
