@@ -51,8 +51,12 @@ fun GlassBudAnchor(
     val pressed by interaction.collectIsPressedAsState()
     var origin by remember { mutableStateOf(Offset.Unspecified) }
     val owner = remember { Any() }
+    // Положение читается здесь, в композиции, а не внутри SideEffect: иначе его появление не
+    // вызывало бы повторной заявки, и кнопка, видимая с самого открытия экрана (возврат на
+    // прокрученную вкладку), не появлялась вовсе.
+    val place = origin
     SideEffect {
-        if (origin.isSpecified) GlassDock.budRequest = GlassDock.BudRequest(owner, visible, origin, pressed, icon)
+        if (place.isSpecified) GlassDock.budRequest = GlassDock.BudRequest(owner, visible, place, pressed, icon)
     }
     DisposableEffect(owner) {
         // Убираем только свою заявку: при смене вкладки новый экран уже мог поставить свою.

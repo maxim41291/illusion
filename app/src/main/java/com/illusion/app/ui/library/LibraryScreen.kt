@@ -403,7 +403,7 @@ fun LibraryScreen(
         // dead unpainted gap between the last row and the real bar underneath it.
         contentWindowInsets = com.illusion.app.ui.common.tvSafeContentWindowInsets(),
         floatingActionButton = {
-            if (glassEffectEnabled) {
+            if (glassEffectEnabled && bottomBarOverlap > 0.dp) { // без капсулы вкладок (альбомная) - обычная кнопка ниже
                 // Со стеклом кнопка вытекает каплей из капсулы вкладок под ней и втекает обратно.
                 val haptics = LocalHapticFeedback.current
                 com.illusion.app.ui.common.GlassBudAnchor(
