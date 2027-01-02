@@ -14,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.graphics.graphicsLayer
@@ -95,8 +96,21 @@ class GlassBackdropState internal constructor(internal val layer: GraphicsLayer)
  */
 @androidx.compose.runtime.Stable
 class GlassTone internal constructor(initialLight: Float) {
-    var light by androidx.compose.runtime.mutableFloatStateOf(initialLight)
-        internal set
+    /** Что намерил сам элемент под собой. */
+    internal var measured by androidx.compose.runtime.mutableFloatStateOf(initialLight)
+
+    /**
+     * Тон, за которым этот элемент следует, и насколько (0..1): капля, пока не оторвалась от
+     * капсулы, берёт тон капсулы - одна поверхность не может быть наполовину светлой.
+     */
+    var lead: GlassTone? by mutableStateOf(null)
+    var leadAmount by androidx.compose.runtime.mutableFloatStateOf(0f)
+
+    val light: Float
+        get() {
+            val other = lead ?: return measured
+            return measured + (other.light - measured) * leadAmount.coerceIn(0f, 1f)
+        }
 
     /** Цвет подписей и значков на этом стекле. */
     fun onGlass(): androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.lerp(
@@ -118,12 +132,35 @@ class GlassTone internal constructor(initialLight: Float) {
 }
 
 /**
- * Капсула вкладок как «док»: её границы на экране. Соседний стеклянный элемент ([GlassBudButton])
+ * Капсула вкладок как «док»: её границы на экране. Соседний стеклянный элемент ([GlassBudVisual])
  * по ним строит общую с капсулой форму. Панель вкладок в приложении одна, поэтому это объект,
  * а не состояние, которое пришлось бы протаскивать через все экраны вкладок.
  */
 object GlassDock {
     var bounds by mutableStateOf(androidx.compose.ui.geometry.Rect.Zero)
+
+    /**
+     * Капля, которая сейчас вытекает из капсулы или втекает в неё (координаты экрана), либо null.
+     * Капсула по ней считает свою линзу от общей с каплей формы: в месте стыка кромки нет, и
+     * преломление там не должно втягивать внутрь капсулы саму каплю (был виден второй контур).
+     */
+    var bud by mutableStateOf<Bud?>(null)
+
+    /** Тон самой капсулы - за ним следует капля, пока не оторвалась. */
+    var tone: GlassTone? = null
+
+    class Bud(val cx: Float, val cy: Float, val r: Float, val k: Float)
+
+    /** Заявка экрана на кнопку-каплю: где она стоит (координаты экрана), видна ли, нажата ли. */
+    var budRequest by mutableStateOf<BudRequest?>(null)
+
+    class BudRequest(
+        val owner: Any,
+        val visible: Boolean,
+        val origin: Offset,
+        val pressed: Boolean,
+        val icon: @Composable () -> Unit
+    )
 }
 
 /**
@@ -180,57 +217,88 @@ class GlassBlob(
         density: androidx.compose.ui.unit.Density
     ): androidx.compose.ui.graphics.Outline {
         cachedPath?.let { if (cachedSize == size) return androidx.compose.ui.graphics.Outline.Generic(it) }
-        // Контур собирается по строкам: на каждой строке фигура - один отрезок вокруг оси круга.
-        // Подряд идущие непустые строки дают замкнутый многоугольник; после разрыва шейки их два
-        // - капля и остаток бугра на капсуле.
-        val rows = size.height.toInt()
-        val lefts = FloatArray(rows)
-        val rights = FloatArray(rows)
-        val keep = 2f
+        val path = scan(0f, size.width, 0, size.height.toInt(), 0f, cutBarInterior = true)
+        cachedPath = path
+        cachedSize = size
+        return androidx.compose.ui.graphics.Outline.Generic(path)
+    }
+
+    /**
+     * Внутренность общей формы рядом с каплей (глубже [inset] от её края). Капсула вырезает эту
+     * область из своей обводки и тени: в месте стыка её собственный край лежит ВНУТРИ общей
+     * формы, и обводка по нему читалась вторым контуром.
+     */
+    fun interiorPath(size: androidx.compose.ui.geometry.Size, inset: Float): androidx.compose.ui.graphics.Path {
+        val reach = r + k + inset
+        // С запасом за границы элемента: обводка идёт по самому его краю, и вырез ровно по
+        // границе оставлял от неё половину.
+        val over = inset * 3f
+        return scan(
+            maxOf(-over, cx - reach),
+            minOf(size.width + over, cx + reach),
+            maxOf(-over.toInt(), (cy - reach).toInt()),
+            minOf((size.height + over).toInt(), (cy + reach).toInt() + 1),
+            -inset,
+            cutBarInterior = false
+        )
+    }
+
+    /**
+     * Контур по строкам: на каждой строке фигура - один отрезок вокруг оси круга. Подряд идущие
+     * непустые строки дают замкнутый многоугольник; после разрыва шейки их два - капля и остаток
+     * бугра на капсуле.
+     */
+    private fun scan(
+        xLo: Float,
+        xHi: Float,
+        rowFrom: Int,
+        rowTo: Int,
+        level: Float,
+        cutBarInterior: Boolean
+    ): androidx.compose.ui.graphics.Path {
         val path = androidx.compose.ui.graphics.Path()
+        val count = rowTo - rowFrom
+        if (count <= 0 || cx <= xLo || cx >= xHi) return path
+        val lefts = FloatArray(count)
+        val rights = FloatArray(count)
+        val keep = 2f
         var runStart = -1
-        for (i in 0..rows) {
-            val y = i + 0.5f
+        for (n in 0..count) {
+            val y = rowFrom + n + 0.5f
             var filled = false
-            if (i < rows && distance(cx, y) < 0f) {
-                var left = if (distance(0f, y) < 0f) 0f else edge(y, 0f, cx) { px, py -> distance(px, py) < 0f }
-                val right = if (distance(size.width, y) < 0f) {
-                    size.width
-                } else {
-                    edge(y, size.width, cx) { px, py -> distance(px, py) < 0f }
-                }
-                if (barDistance(cx, y) < -keep) {
+            if (n < count && distance(cx, y) < level) {
+                var left = if (distance(xLo, y) < level) xLo else edge(y, xLo, cx) { px, py -> distance(px, py) < level }
+                val right = if (distance(xHi, y) < level) xHi else edge(y, xHi, cx) { px, py -> distance(px, py) < level }
+                if (cutBarInterior && barDistance(cx, y) < -keep) {
                     // Строка уже под капсулой: от неё остаётся только полоска у края капсулы.
-                    val inner = if (barDistance(size.width, y) < -keep) {
-                        size.width
+                    val inner = if (barDistance(xHi, y) < -keep) {
+                        xHi
                     } else {
-                        edge(y, size.width, cx) { px, py -> barDistance(px, py) < -keep }
+                        edge(y, xHi, cx) { px, py -> barDistance(px, py) < -keep }
                     }
                     left = maxOf(left, inner)
                 }
                 if (right - left > 0.5f) {
-                    lefts[i] = left
-                    rights[i] = right
+                    lefts[n] = left
+                    rights[n] = right
                     filled = true
                 }
             }
             if (filled) {
-                if (runStart < 0) runStart = i
+                if (runStart < 0) runStart = n
             } else if (runStart >= 0) {
-                val last = i - 1
+                val last = n - 1
                 // Вершины сверху и снизу - на полстроки дальше крайних строк, чтобы у круга не
                 // было срезанной макушки.
-                path.moveTo((lefts[runStart] + rights[runStart]) / 2f, runStart.toFloat())
-                for (row in runStart..last) path.lineTo(lefts[row], row + 0.5f)
-                path.lineTo((lefts[last] + rights[last]) / 2f, last + 1f)
-                for (row in last downTo runStart) path.lineTo(rights[row], row + 0.5f)
+                path.moveTo((lefts[runStart] + rights[runStart]) / 2f, (rowFrom + runStart).toFloat())
+                for (row in runStart..last) path.lineTo(lefts[row], rowFrom + row + 0.5f)
+                path.lineTo((lefts[last] + rights[last]) / 2f, rowFrom + last + 1f)
+                for (row in last downTo runStart) path.lineTo(rights[row], rowFrom + row + 0.5f)
                 path.close()
                 runStart = -1
             }
         }
-        cachedPath = path
-        cachedSize = size
-        return androidx.compose.ui.graphics.Outline.Generic(path)
+        return path
     }
 }
 
@@ -325,7 +393,7 @@ fun Modifier.glassSurface(
     val built = remember { floatArrayOf(0f, 0f, -1f) }
     val builtBlob = remember { arrayOfNulls<Any>(1) }
     if (tone != null && Build.VERSION.SDK_INT >= 33) {
-        val blobNow by androidx.compose.runtime.rememberUpdatedState(blob)
+        val blobNow by androidx.compose.runtime.rememberUpdatedState(blob?.takeIf { it === shape })
         GlassToneProbe(tone, state, backdropFill) {
             // У элемента с общей формой яркость меряется под самим кругом, а не под всей областью.
             blobNow?.let { b ->
@@ -448,46 +516,70 @@ fun Modifier.glassSurface(
                 val black = androidx.compose.ui.graphics.Color.Black
                 val lean = tilt?.value ?: Offset.Zero
                 val slide = (-0.22f + lean.x * 1.3f).coerceIn(-0.5f, 0.5f)
-                val lit = Offset(center.x + slide * size.width, 0f)
-                val far = Offset(center.x - slide * size.width, size.height)
-                val spot = maxOf(size.width * 0.32f, size.height)
+                // У капли блик привязан к самому кругу и едет вместе с ним: от краёв всей области
+                // (она тянется до середины капсулы) до бугра он не доставал.
+                val own = blob?.takeIf { it === shape }
+                val lit = if (own != null) {
+                    Offset(own.cx + slide * own.r * 2f, own.cy - own.r)
+                } else {
+                    Offset(center.x + slide * size.width, 0f)
+                }
+                val far = if (own != null) {
+                    Offset(own.cx - slide * own.r * 2f, own.cy + own.r)
+                } else {
+                    Offset(center.x - slide * size.width, size.height)
+                }
+                val spot = if (own != null) own.r * 2f else maxOf(size.width * 0.32f, size.height)
                 val outline = shape.createOutline(size, layoutDirection, this)
-                drawOutline(
-                    outline = outline,
-                    brush = androidx.compose.ui.graphics.Brush.verticalGradient(
-                        0f to black.copy(alpha = 0f),
-                        0.6f to black.copy(alpha = 0.03f),
-                        1f to black.copy(alpha = 0.24f)
-                    ),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 5.dp.toPx())
-                )
-                drawOutline(
-                    outline = outline,
-                    color = white.copy(alpha = 0.1f),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx())
-                )
-                drawOutline(
-                    outline = outline,
-                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
-                        0f to white.copy(alpha = 0.85f),
-                        0.5f to white.copy(alpha = 0.28f),
-                        1f to white.copy(alpha = 0f),
-                        center = lit,
-                        radius = spot
-                    ),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.75.dp.toPx())
-                )
-                drawOutline(
-                    outline = outline,
-                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
-                        0f to white.copy(alpha = 0.45f),
-                        0.5f to white.copy(alpha = 0.14f),
-                        1f to white.copy(alpha = 0f),
-                        center = far,
-                        radius = spot * 0.8f
-                    ),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx())
-                )
+                val drawRim: androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit = {
+                    drawOutline(
+                        outline = outline,
+                        brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                            0f to black.copy(alpha = 0f),
+                            0.6f to black.copy(alpha = 0.03f),
+                            1f to black.copy(alpha = 0.24f)
+                        ),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 5.dp.toPx())
+                    )
+                    drawOutline(
+                        outline = outline,
+                        color = white.copy(alpha = 0.1f),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx())
+                    )
+                    drawOutline(
+                        outline = outline,
+                        brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                            0f to white.copy(alpha = 0.85f),
+                            0.5f to white.copy(alpha = 0.28f),
+                            1f to white.copy(alpha = 0f),
+                            center = lit,
+                            radius = spot
+                        ),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.75.dp.toPx())
+                    )
+                    drawOutline(
+                        outline = outline,
+                        brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                            0f to white.copy(alpha = 0.45f),
+                            0.5f to white.copy(alpha = 0.14f),
+                            1f to white.copy(alpha = 0f),
+                            center = far,
+                            radius = spot * 0.8f
+                        ),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx())
+                    )
+                }
+                // Капля в пути (общая форма, но контур - свой): там, где край этого элемента
+                // оказался внутри общей формы, обводка и тень не рисуются.
+                val seam = blob?.takeIf { it !== shape }
+                if (seam != null) {
+                    clipPath(
+                        seam.interiorPath(size, 1.5.dp.toPx()),
+                        clipOp = androidx.compose.ui.graphics.ClipOp.Difference
+                    ) { drawRim() }
+                } else {
+                    drawRim()
+                }
             }
         }
 }
@@ -763,8 +855,8 @@ private fun GlassToneProbe(
     val density = androidx.compose.ui.platform.LocalDensity.current
     val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
     androidx.compose.runtime.LaunchedEffect(tone, state) {
-        val animated = androidx.compose.animation.core.Animatable(tone.light)
-        var target = tone.light
+        val animated = androidx.compose.animation.core.Animatable(tone.measured)
+        var target = tone.measured
         var lastLuminance = -1f
         var quiet = 0
         var pixels = IntArray(0)
@@ -814,7 +906,7 @@ private fun GlassToneProbe(
             if (next != target) {
                 target = next
                 launch {
-                    animated.animateTo(next, androidx.compose.animation.core.tween(320)) { tone.light = value }
+                    animated.animateTo(next, androidx.compose.animation.core.tween(320)) { tone.measured = value }
                 }
             }
         }

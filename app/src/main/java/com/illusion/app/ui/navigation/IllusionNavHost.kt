@@ -173,8 +173,26 @@ private fun GlassTabBar(
     // Подписи и значки берут цвет от тона стекла (он следует за яркостью того, что под панелью),
     // а не от темы: над светлым постером стекло светлеет, и подписи становятся тёмными.
     val tone = com.illusion.app.ui.common.rememberGlassTone(glass)
-    androidx.compose.runtime.DisposableEffect(Unit) {
-        onDispose { com.illusion.app.ui.common.GlassDock.bounds = androidx.compose.ui.geometry.Rect.Zero }
+    androidx.compose.runtime.DisposableEffect(tone) {
+        com.illusion.app.ui.common.GlassDock.tone = tone
+        onDispose {
+            com.illusion.app.ui.common.GlassDock.bounds = androidx.compose.ui.geometry.Rect.Zero
+            com.illusion.app.ui.common.GlassDock.tone = null
+        }
+    }
+    // Капля кнопки «наверх» в пути - линза капсулы считается от общей с ней формы.
+    val bud = com.illusion.app.ui.common.GlassDock.bud
+    val dockBounds = com.illusion.app.ui.common.GlassDock.bounds
+    val budBlob = if (bud != null && dockBounds.width > 0f) {
+        com.illusion.app.ui.common.GlassBlob(
+            cx = bud.cx - dockBounds.left,
+            cy = bud.cy - dockBounds.top,
+            r = bud.r,
+            bar = androidx.compose.ui.geometry.Rect(0f, 0f, dockBounds.width, dockBounds.height),
+            k = bud.k
+        )
+    } else {
+        null
     }
     Box(
         modifier = Modifier
@@ -182,6 +200,8 @@ private fun GlassTabBar(
             .windowInsetsPadding(WindowInsets.navigationBars)
             .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 10.dp)
     ) {
+        // Кнопка-капля рисуется здесь, под капсулой и вне слоя, который капсула размывает.
+        com.illusion.app.ui.common.GlassBudVisual(glass)
         androidx.compose.foundation.layout.BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
@@ -193,7 +213,8 @@ private fun GlassTabBar(
                     blurRadiusPx = 22f,
                     refractionStrength = 0.42f,
                     tint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = com.illusion.app.ui.common.glassLiquidTintAlpha()),
-                    tone = tone
+                    tone = tone,
+                    blob = budBlob
                 )
         ) {
             val inset = 6.dp

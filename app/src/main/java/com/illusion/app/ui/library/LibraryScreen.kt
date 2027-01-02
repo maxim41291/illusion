@@ -406,8 +406,7 @@ fun LibraryScreen(
             if (glassEffectEnabled) {
                 // Со стеклом кнопка вытекает каплей из капсулы вкладок под ней и втекает обратно.
                 val haptics = LocalHapticFeedback.current
-                com.illusion.app.ui.common.GlassBudButton(
-                    state = glassBackdropState,
+                com.illusion.app.ui.common.GlassBudAnchor(
                     visible = showScrollToTop,
                     onClick = {
                         haptics.tick()
