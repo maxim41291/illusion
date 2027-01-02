@@ -157,6 +157,7 @@ fun Modifier.glassSurface(
     val density = androidx.compose.ui.platform.LocalDensity.current
     val cornerPx = cornerRadius?.let { with(density) { it.toPx() } }
     val fadePx = with(density) { fadeBottom.toPx() }
+    val tilt = if (rimHighlight) rememberGlassTilt() else null
     val rimPx = with(density) { 16.dp.toPx() }
     // Линза у кромки берёт картинку ИЗ-ЗА границы элемента (сжатие, а не растяжение: растянутая
     // картинка читается как мыло), поэтому кусок экрана пишется с запасом по краям. Запас кратен
@@ -227,19 +228,124 @@ fun Modifier.glassSurface(
             }
             drawContent()
             if (rimHighlight) {
-                // Блик по контуру: яркий сверху, почти нет по бокам, слабый отсвет снизу.
+                // Блик - яркое пятно на контуре там, куда «светит» источник сверху-слева, и пятно
+                // послабее напротив, снизу. При наклоне телефона оба ездят вдоль контура: широкий
+                // градиент на весь контур (как было) при повороте почти не менялся на глаз.
+                // Под бликом - внутренняя тень у нижнего края: она даёт стеклу толщину.
                 val white = androidx.compose.ui.graphics.Color.White
+                val black = androidx.compose.ui.graphics.Color.Black
+                val lean = tilt?.value ?: Offset.Zero
+                val slide = (-0.22f + lean.x * 1.3f).coerceIn(-0.5f, 0.5f)
+                val lit = Offset(center.x + slide * size.width, 0f)
+                val far = Offset(center.x - slide * size.width, size.height)
+                val spot = maxOf(size.width * 0.32f, size.height)
+                val outline = shape.createOutline(size, layoutDirection, this)
                 drawOutline(
-                    outline = shape.createOutline(size, layoutDirection, this),
+                    outline = outline,
                     brush = androidx.compose.ui.graphics.Brush.verticalGradient(
-                        0f to white.copy(alpha = 0.38f),
-                        0.45f to white.copy(alpha = 0.06f),
-                        1f to white.copy(alpha = 0.16f)
+                        0f to black.copy(alpha = 0f),
+                        0.6f to black.copy(alpha = 0.03f),
+                        1f to black.copy(alpha = 0.24f)
                     ),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.25.dp.toPx())
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 5.dp.toPx())
+                )
+                drawOutline(
+                    outline = outline,
+                    color = white.copy(alpha = 0.1f),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx())
+                )
+                drawOutline(
+                    outline = outline,
+                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                        0f to white.copy(alpha = 0.85f),
+                        0.5f to white.copy(alpha = 0.28f),
+                        1f to white.copy(alpha = 0f),
+                        center = lit,
+                        radius = spot
+                    ),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.75.dp.toPx())
+                )
+                drawOutline(
+                    outline = outline,
+                    brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                        0f to white.copy(alpha = 0.45f),
+                        0.5f to white.copy(alpha = 0.14f),
+                        1f to white.copy(alpha = 0f),
+                        center = far,
+                        radius = spot * 0.8f
+                    ),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx())
                 )
             }
         }
+}
+
+/**
+ * Наклон телефона для блика: x - влево/вправо, y - от себя/к себе, в долях g. Датчик даёт только
+ * ЦЕЛЬ (он приходит десятки раз в секунду, и блик, привязанный прямо к нему, двигался рывками),
+ * а показанное значение догоняет её каждый кадр экрана. Кадры идут, лишь пока есть куда ехать:
+ * движение начинается, когда наклон ушёл от показанного заметно (дрожь руки не в счёт), и
+ * останавливается, как только догнал - неподвижный телефон перерисовок не вызывает. Датчик
+ * слушается только пока экран на переднем плане.
+ */
+@Composable
+private fun rememberGlassTilt(): androidx.compose.runtime.State<Offset> {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val tilt = remember { mutableStateOf(Offset.Zero) }
+    val target = remember { floatArrayOf(0f, 0f) }
+    val wake = remember { kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED) }
+    androidx.compose.runtime.LaunchedEffect(wake) {
+        for (signal in wake) {
+            var last = 0L
+            while (true) {
+                val dx = target[0] - tilt.value.x
+                val dy = target[1] - tilt.value.y
+                if (kotlin.math.abs(dx) < 0.003f && kotlin.math.abs(dy) < 0.003f) break
+                androidx.compose.runtime.withFrameNanos { now ->
+                    val dt = if (last == 0L) 0.016f else ((now - last) / 1e9f).coerceIn(0f, 0.05f)
+                    last = now
+                    val k = 1f - kotlin.math.exp(-dt / 0.09f)
+                    val shown = tilt.value
+                    tilt.value = Offset(
+                        shown.x + (target[0] - shown.x) * k,
+                        shown.y + (target[1] - shown.y) * k
+                    )
+                }
+            }
+        }
+    }
+    DisposableEffect(context, lifecycleOwner) {
+        val manager = context.getSystemService(android.content.Context.SENSOR_SERVICE) as? android.hardware.SensorManager
+        val sensor = manager?.getDefaultSensor(android.hardware.Sensor.TYPE_GRAVITY)
+            ?: manager?.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER)
+        val listener = object : android.hardware.SensorEventListener {
+            override fun onSensorChanged(event: android.hardware.SensorEvent) {
+                target[0] = (event.values[0] / 9.81f).coerceIn(-1f, 1f)
+                target[1] = (event.values[1] / 9.81f).coerceIn(-1f, 1f)
+                val shown = tilt.value
+                if (kotlin.math.abs(target[0] - shown.x) > 0.015f || kotlin.math.abs(target[1] - shown.y) > 0.015f) {
+                    wake.trySend(Unit)
+                }
+            }
+            override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) = Unit
+        }
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (manager == null || sensor == null) return@LifecycleEventObserver
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME ->
+                    manager.registerListener(listener, sensor, android.hardware.SensorManager.SENSOR_DELAY_GAME)
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> manager.unregisterListener(listener)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            manager?.unregisterListener(listener)
+        }
+    }
+    return tilt
 }
 
 @androidx.annotation.RequiresApi(31)
@@ -337,7 +443,10 @@ half4 main(float2 coord) {
     );
     float len = length(g);
     float2 n = len > 0.0001 ? g / len : float2(0.0, 0.0);
-    float2 shift = n * t * t * strength * rim;
+    // Профиль - «валик»: сдвиг нулевой и на внутренней границе полосы, и на самой кромке, а
+    // максимум посередине. С максимумом на кромке (как было) всё, что лежит сразу за границей,
+    // виделось дважды - само и его копия внутри, с резким швом между ними.
+    float2 shift = n * sin(3.14159265 * t) * 0.6 * strength * rim;
     // Дисперсия: красный преломляется слабее, синий сильнее - у самой кромки цветная кайма.
     half4 cr = content.eval(coord + shift * 0.93);
     half4 cg = content.eval(coord + shift);
