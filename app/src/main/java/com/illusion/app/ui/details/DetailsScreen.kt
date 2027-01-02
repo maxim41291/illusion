@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -605,7 +606,7 @@ private fun DetailsContent(
         // cell. Declared at this scope (not inside the fanart Box below) since the poster size
         // further down needs it too.
         val isTv = LocalUiMode.current == UiMode.TV
-        Box {
+        androidx.compose.foundation.layout.BoxWithConstraints {
             val fanart = item.fanartModel
             val fanartSource = remember { MutableInteractionSource() }
             // Matches the floating back/home buttons' own footprint (IconButton's default touch
@@ -614,7 +615,24 @@ private fun DetailsContent(
             // where a near-miss on one of them actually lands.
             val cornerButtonSize = 48.dp
             // TV Box - 540dp в высоту: при 400dp кнопки уезжали за нижний край экрана.
-            val fanartHeight = if (isTv) 160.dp else 188.dp
+            // На телефоне кадр показывается целиком: высота считается из ширины по 16:9. При прежних
+            // фиксированных 188dp в портретной ориентации срезалось ~40dp сверху и снизу - у людей
+            // в кадре не было голов. Потолок в 45% высоты экрана нужен альбомной ориентации, где
+            // 16:9 по ширине - это весь экран; там кадр по-прежнему обрезается, но ближе к верху.
+            val screenHeightDp = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp
+            val fullFrameHeight = maxWidth * 9f / 16f
+            val fanartHeight = if (isTv) 160.dp else minOf(fullFrameHeight, maxOf(188.dp, screenHeightDp * 0.45f))
+            // Верхняя панель заходит на шапку на высоту своего скругления. Раньше под ней лежал
+            // верх самого кадра - и у кадров, где голова у самой кромки («1917»), она уходила под
+            // панель. Теперь кадр начинается ПОД панелью, а полосу под ней занимает его зеркальное
+            // отражение: картинка под скруглёнными углами панели нужна (см. TOP_BAR_OVERLAP), а
+            // шов на стыке отражения не виден.
+            val fanartUnderBar = if (isTv) 0.dp else TOP_BAR_OVERLAP
+            val fanartAlignment = if (fanartHeight < fullFrameHeight) {
+                androidx.compose.ui.BiasAlignment(0f, -0.5f)
+            } else {
+                Alignment.Center
+            }
             // Кадр ничем не заливается, только скруглён снизу - в обеих темах одинаково.
             //
             // Раньше верх и низ растворялись в цвет фона градиентом. В тёмной теме это читалось
@@ -625,7 +643,7 @@ private fun DetailsContent(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(fanartHeight)
+                    .height(fanartHeight + fanartUnderBar)
                     .clip(RoundedCornerShape(bottomStart = TOP_BAR_OVERLAP, bottomEnd = TOP_BAR_OVERLAP))
                     .background(MaterialTheme.colorScheme.surfaceVariant)
             ) {
@@ -642,11 +660,7 @@ private fun DetailsContent(
                     // при большом сдвиге снизу вылезал бы пустой край.
                     val parallaxEnabled = com.illusion.app.ui.common.LocalVisualEffects.current.parallax &&
                         !com.illusion.app.ui.common.LocalEconomicalMode.current
-                    AsyncImage(
-                        model = fanart,
-                        imageLoader = fanartImageLoader,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .then(
@@ -661,11 +675,37 @@ private fun DetailsContent(
                                     scaleX = zoom
                                     scaleY = zoom
                                 }
-                            ),
-                        onLoading = { fanartLoading = true; fanartFailed = false },
-                        onSuccess = { fanartLoading = false; fanartFailed = false },
-                        onError = { fanartLoading = false; fanartFailed = true }
-                    )
+                            )
+                    ) {
+                        if (fanartUnderBar > 0.dp) {
+                            AsyncImage(
+                                model = fanart,
+                                imageLoader = fanartImageLoader,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                alignment = fanartAlignment,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(fanartHeight)
+                                    .offset(y = fanartUnderBar - fanartHeight)
+                                    .graphicsLayer { scaleY = -1f }
+                            )
+                        }
+                        AsyncImage(
+                            model = fanart,
+                            imageLoader = fanartImageLoader,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alignment = fanartAlignment,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(fanartHeight)
+                                .align(Alignment.BottomCenter),
+                            onLoading = { fanartLoading = true; fanartFailed = false },
+                            onSuccess = { fanartLoading = false; fanartFailed = false },
+                            onError = { fanartLoading = false; fanartFailed = true }
+                        )
+                    }
                     if (fanartFailed) {
                         val fanartContext = androidx.compose.ui.platform.LocalContext.current
                         Text(
